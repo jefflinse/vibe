@@ -2,8 +2,8 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"iter"
+	"os"
 	"testing"
 
 	"github.com/jefflinse/vibe/internal/provider"
@@ -40,6 +40,7 @@ func (f *fakeProvider) Stream(_ context.Context, _ provider.Request) iter.Seq2[p
 }
 
 func TestAgentTurnEventFlow(t *testing.T) {
+	t.Cleanup(func() { os.Remove("scratch.txt") })
 	a := New(&fakeProvider{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -66,5 +67,4 @@ func TestAgentTurnEventFlow(t *testing.T) {
 	if a.history[2].Role != provider.RoleTool || a.history[2].ToolID != "call_1" {
 		t.Fatalf("tool message malformed: %+v", a.history[2])
 	}
-	_ = fmt.Sprint("cleanup scratch")
 }
