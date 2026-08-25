@@ -135,9 +135,21 @@ func (m *model) modelNameLabel() string {
 
 func (m *model) nowPlayingView(w int) string {
 	if !m.music.Playing || m.music.Track == "" {
-		left := stDim().Render("♪ silence — ambient mode")
+		var left string
+		if m.bpmOverride > 0 {
+			left = accentStyle(m.liveAccent()).Render("♪") + " " + stText().Render("manual groove — no track needed")
+		} else {
+			left = stDim().Render("♪ silence — ambient mode")
+		}
 		eq := m.beat.ambientEQ(m.now)
-		right := stDim().Render("60bpm")
+		if m.bpmOverride > 0 {
+			eq = m.beat.eq(m.now, 1)
+		}
+		bpmLabel := fmt.Sprintf("%dbpm", m.effectiveBPM())
+		if m.bpmOverride > 0 {
+			bpmLabel += " · manual"
+		}
+		right := stDim().Render(bpmLabel)
 		if line := joinSpaced(w, []string{left, eq}, right); line != "" {
 			return line
 		}
@@ -149,7 +161,11 @@ func (m *model) nowPlayingView(w int) string {
 	if m.dropping() {
 		eq = m.beat.eqDrop(m.now)
 	}
-	right := stDim().Render(fmt.Sprintf("%dbpm", m.music.BPM))
+	bpmLabel := fmt.Sprintf("%dbpm", m.effectiveBPM())
+	if m.bpmOverride > 0 {
+		bpmLabel += " · manual"
+	}
+	right := stDim().Render(bpmLabel)
 	if line := joinSpaced(w, []string{left, eq}, right); line != "" {
 		return line
 	}
@@ -224,7 +240,12 @@ func (m *model) composerView(w int) string {
 		BorderForeground(lipgloss.Color(color)).
 		Padding(0, 1).
 		Width(w - 2)
-	lines := m.dockLines(w - 6)
+	var lines []string
+	if m.paletteOpen() {
+		lines = m.paletteLines(w - 6)
+	} else {
+		lines = m.dockLines(w - 6)
+	}
 	lines = append(lines, strings.Split(m.composer.View(), "\n")...)
 	return style.Render(strings.Join(lines, "\n"))
 }
@@ -241,11 +262,17 @@ func (m *model) statusView(w int) string {
 	default:
 		state = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Render("✦ chill")
 	}
-	hintParts := []string{"enter send", "shift+enter newline", "/clear", "pgup/pgdn scroll"}
-	if m.dockFocus >= 0 {
+	var hintParts []string
+	switch {
+	case m.paletteOpen():
+		hintParts = []string{"↑↓ choose", "tab complete", "enter run"}
+	case m.dockFocus >= 0:
 		hintParts = []string{"enter toggle", "esc back", "↑↓ plan"}
-	} else if len(m.todos) > 0 {
-		hintParts = append([]string{"↓ plan"}, hintParts...)
+	default:
+		hintParts = []string{"enter send", "shift+enter newline", "/ commands", "pgup/pgdn scroll"}
+		if len(m.todos) > 0 {
+			hintParts = append([]string{"↓ plan"}, hintParts...)
+		}
 	}
 	if m.busy {
 		hintParts = append([]string{"esc interrupt"}, hintParts...)

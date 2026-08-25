@@ -30,6 +30,7 @@ func Run() error {
 			ctxWindow = n
 		}
 	}
+	var choices []modelChoice
 	if model == "" || ctxWindow == 8192 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if infos, err := client.Discover(ctx); err == nil && len(infos) > 0 {
@@ -39,6 +40,16 @@ func Run() error {
 			for _, mi := range infos {
 				if mi.ID == model && mi.ContextWindow > 0 && os.Getenv("VIBE_CONTEXT_WINDOW") == "" {
 					ctxWindow = mi.ContextWindow
+					break
+				}
+			}
+			// chat-capable choices for the /model palette rows
+			for _, mi := range infos {
+				if mi.Embedding {
+					continue
+				}
+				choices = append(choices, modelChoice{ID: mi.ID, Loaded: mi.Loaded})
+				if len(choices) >= 8 {
 					break
 				}
 			}
@@ -65,6 +76,8 @@ func Run() error {
 
 	m := newModel(a, musicCh, model, ctxWindow)
 	m.widthCap = widthCap
+	m.modelChoices = choices
+	m.onModelChange = func(id string) { client.Model = id }
 	p := tea.NewProgram(m)
 	_, err := p.Run()
 	cancel()

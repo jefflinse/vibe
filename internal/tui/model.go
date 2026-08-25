@@ -77,6 +77,12 @@ type model struct {
 	todos          []agent.TodoItem
 	dockFocus      int // -1 = composer; >= 0 = index into todos (the attention dock)
 
+	cmdSel        int    // palette selection index
+	lastFilter    string // last palette pattern (resets selection on change)
+	modelChoices  []modelChoice
+	bpmOverride   int // >0: manual tempo beats metadata
+	onModelChange func(string)
+
 	toasts []toast
 }
 
@@ -161,6 +167,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.composer, cmd = m.composer.Update(msg)
+		m.syncPalette()
 		return m, cmd
 
 	case agentEventMsg:
@@ -223,11 +230,32 @@ func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m, m.submit()
 	case "down":
+		// palette first: arrows choose commands before anything else
+		if m.paletteOpen() {
+			if visible := min(len(m.paletteItems()), maxPaletteRows); m.cmdSel < visible-1 {
+				m.cmdSel++
+			}
+			return m, nil
+		}
 		// down at the composer's last line drops into the dock — the
 		// plan lives below the cursor, where the user already is
 		if len(m.todos) > 0 && m.composer.Line() >= m.composer.LineCount()-1 {
 			m.dockFocus = 0
 			m.composer.Blur()
+			return m, nil
+		}
+	case "up":
+		if m.paletteOpen() && m.cmdSel > 0 {
+			m.cmdSel--
+			return m, nil
+		}
+	case "tab":
+		if m.paletteOpen() {
+			if items := m.paletteItems(); len(items) > 0 {
+				m.composer.SetValue(items[m.cmdSel].title + " ")
+				m.composer.CursorEnd()
+				m.syncPalette()
+			}
 			return m, nil
 		}
 	case "esc":
@@ -246,6 +274,7 @@ func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.composer, cmd = m.composer.Update(msg)
+	m.syncPalette()
 	return m, cmd
 }
 
@@ -275,41 +304,18 @@ func (m *model) submitCommand(text string) {
 	m.submit()
 }
 
-// submit routes the composer's contents: /clear resets the session,
-// anything else becomes a user block and a prompt to the agent (sent
-// from inside the returned tea.Cmd, never from Update).
+// submit routes the composer's contents: slash lines run through the
+// command palette, anything else becomes a user block and a prompt to
+// the agent (sent from inside the returned tea.Cmd, never from Update).
 func (m *model) submit() tea.Cmd {
 	text := strings.TrimSpace(m.composer.Value())
 	m.composer.Reset()
+	m.syncPalette()
 	if text == "" {
 		return nil
 	}
-	if text == "/clear" {
-		m.blocks = nil
-		m.blocks = append(m.blocks,
-			&block{kind: blkWelcome, accent: m.beat.beat},
-			&block{kind: blkInfo, text: "fresh session, fresh vibes ✦"},
-		)
-		m.scroll = 0
-		m.follow = true
-		m.batt.reset()
-		m.todos = nil
-		m.focusComposer()
-		if m.busy {
-			m.toast("clearing lands after this vibe finishes", th.mint)
-		}
-		return func() tea.Msg {
-			m.agent.Controls <- agent.CtrlClear
-			return nil
-		}
-	}
-	if cmd, handled := m.themeCommand(text); handled {
-		return cmd
-	}
-	if text == "/party" {
-		m.dropUntil = time.Now().Add(dropDuration)
-		m.toast("🔥 MANUAL DROP — no music needed", th.orange)
-		return nil
+	if strings.HasPrefix(text, "/") {
+		return m.runSlash(text)
 	}
 	m.blocks = append(m.blocks, &block{kind: blkUser, text: text, accent: m.beat.beat})
 	if m.busy {
@@ -428,20 +434,30 @@ func (m *model) finalizeAgentBlock() {
 	}
 }
 
+// effectiveBPM: manual override wins, then the track, then ambient 60.
+func (m *model) effectiveBPM() int {
+	if m.bpmOverride > 0 {
+		return m.bpmOverride
+	}
+	if m.music.Playing && m.music.BPM > 0 {
+		return m.music.BPM
+	}
+	return 60
+}
+
 func (m *model) applyMusic(s music.State) {
 	prev := m.music
 	m.music = s
-	bpm := 60.0
-	if s.Playing && s.BPM > 0 {
-		bpm = float64(s.BPM)
-	}
-	m.beat.setBPM(bpm)
+	m.beat.setBPM(float64(m.effectiveBPM()))
+	vctx := s
+	vctx.BPM = m.effectiveBPM()
 	m.agent.SetVibeContext(agent.VibeContext{
-		Track:   s.Track,
-		Artist:  s.Artist,
-		App:     s.App,
-		BPM:     s.BPM,
-		Playing: s.Playing,
+		Track:   vctx.Track,
+		Artist:  vctx.Artist,
+		Genre:   vctx.Genre,
+		App:     vctx.App,
+		BPM:     vctx.BPM,
+		Playing: vctx.Playing,
 	})
 	if drop, msg := detectDrop(prev, s); drop {
 		m.dropUntil = time.Now().Add(dropDuration)
@@ -506,10 +522,14 @@ func (m *model) viewportHeight() int {
 	return max(1, m.height-fixed)
 }
 
-// inputBoxHeight is the bordered input box total: dock lines + composer
-// rows + 2 border rows.
+// inputBoxHeight is the bordered input box total: palette or dock
+// lines + composer rows + 2 border rows.
 func (m *model) inputBoxHeight() int {
-	return m.dockHeight() + m.composerHeight()
+	extra := m.dockHeight()
+	if m.paletteOpen() {
+		extra = m.paletteHeight()
+	}
+	return extra + m.composerHeight()
 }
 
 func (m *model) composerHeight() int {
