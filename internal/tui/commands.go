@@ -81,6 +81,10 @@ func (m *model) allSlashItems() []slashItem {
 		slashItem{title: "/quit", desc: "catch you later", hint: stDim().Render("ctrl+c also works"), exec: func(m *model, _ string) tea.Cmd {
 			return tea.Quit
 		}},
+		slashItem{title: "/exit", desc: "same as /quit but dramatic", hint: stDim().Render("tea.Quit ✦"), exec: func(m *model, _ string) tea.Cmd {
+			m.toast("bye brah ✦ catch you on the flip side", th.pink)
+			return tea.Quit
+		}},
 	)
 	return items
 }

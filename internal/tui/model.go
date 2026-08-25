@@ -314,6 +314,9 @@ func (m *model) submit() tea.Cmd {
 	if text == "" {
 		return nil
 	}
+	if strings.EqualFold(text, "exit") {
+		return tea.Quit
+	}
 	if strings.HasPrefix(text, "/") {
 		return m.runSlash(text)
 	}
