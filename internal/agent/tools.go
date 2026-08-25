@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jefflinse/vibe/internal/provider"
@@ -80,9 +83,12 @@ func tools() []tool {
 		},
 		{
 			def: provider.ToolDef{
-				Name:        "run_shell",
-				Description: "run a shell command with bash and return combined output. good for installs, git, dev servers.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"the command to run"}},"required":["command"]}`),
+				Name: "run_shell",
+				Description: "run a shell command with bash and return combined output. good for installs, git, and dev servers. " +
+					"every command runs in its own process group that is killed on interrupt, timeout, and session exit — " +
+					"background processes (cmd &) will NOT outlive the session, so don't retry a server that 'failed' after backgrounding it; " +
+					"check its port or logs instead.",
+				Schema: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"the command to run"}},"required":["command"]}`),
 			},
 			fn: runShellTool,
 		},
@@ -226,19 +232,19 @@ func runShellTool(ctx context.Context, args json.RawMessage) (string, []string, 
 	}
 	cctx, cancel := context.WithTimeout(ctx, shellTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "bash", "-c", command).CombinedOutput()
-	var sb strings.Builder
-	if cctx.Err() == context.DeadlineExceeded {
-		sb.WriteString("timed out after 120s\n")
-	}
+	out, exitCode, reason, err := runInGroup(cctx, command)
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			fmt.Fprintf(&sb, "exit %d\n", ee.ExitCode())
-		} else {
-			return "", nil, fmt.Errorf("failed to run: %w", err)
-		}
-	} else {
-		sb.WriteString("exit 0\n")
+		return "", nil, err
+	}
+	var sb strings.Builder
+	switch reason {
+	case killedByTimeout:
+		fmt.Fprintf(&sb, "timed out after %s (the whole process group was killed — backgrounded children included)\n", shellTimeout)
+	case killedByInterrupt:
+		sb.WriteString("interrupted — the whole process group was killed\n")
+	}
+	if exitCode >= 0 {
+		fmt.Fprintf(&sb, "exit %d\n", exitCode)
 	}
 	if len(out) > maxShellBytes {
 		sb.Write(out[:maxShellBytes])
@@ -246,7 +252,100 @@ func runShellTool(ctx context.Context, args json.RawMessage) (string, []string, 
 	} else {
 		sb.Write(out)
 	}
+	if reason != completed {
+		// A killed run is a failed run: the model must see it didn't
+		// finish (and not retry a server it backgrounded).
+		return sb.String(), nil, fmt.Errorf("process group killed: %s", reason)
+	}
 	return sb.String(), nil, nil
+}
+
+// spawnedGroups tracks every process group run_shell created this
+// session. Groups stay tracked after their direct child exits — that's
+// the point: `npm start &` returns instantly, and the surviving server
+// must still die when vibe does.
+var spawnedGroups sync.Map // pgid int -> struct{}
+
+// KillSpawnedGroups reaps every process group vibe ever spawned. The
+// agent calls it on shutdown; killing an already-dead group is a
+// harmless no-op.
+func KillSpawnedGroups() {
+	spawnedGroups.Range(func(k, _ any) bool {
+		if pgid, ok := k.(int); ok {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		spawnedGroups.Delete(k)
+		return true
+	})
+}
+
+// killReason says how (or whether) the context ended the run.
+type killReason int
+
+const (
+	completed killReason = iota
+	killedByTimeout
+	killedByInterrupt
+)
+
+func (k killReason) String() string {
+	switch k {
+	case killedByTimeout:
+		return "timeout"
+	case killedByInterrupt:
+		return "interrupt"
+	default:
+		return "completed"
+	}
+}
+
+// runInGroup executes the command in its OWN process group and returns
+// combined output, exit code (-1 if unknown), and why the run ended.
+// On timeout/interrupt the entire group gets SIGKILL — backgrounded
+// children (`foo &`) cannot escape the tree, which is exactly how
+// `npm start &` used to orphan itself.
+func runInGroup(ctx context.Context, command string) ([]byte, int, killReason, error) {
+	cmd := exec.Command("bash", "-c", command)
+	// Own process group; on darwin the pgid equals the child's pid.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// THE DEATH-LOOP FIX: backgrounded children inherit the output pipe,
+	// and cmd.Wait blocks until EVERY writer closes — `npm start &` would
+	// park the tool until the 120s timeout, the model would see a hang,
+	// retry, and orphan a server each time. WaitDelay force-closes the
+	// pipes shortly after the direct child exits so Wait returns with
+	// whatever output there was.
+	cmd.WaitDelay = 250 * time.Millisecond
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		return nil, -1, completed, fmt.Errorf("failed to run: %w", err)
+	}
+	pgid := cmd.Process.Pid
+	spawnedGroups.Store(pgid, struct{}{})
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	reason := completed
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-ctx.Done():
+		reason = killedByInterrupt
+		if ctx.Err() == context.DeadlineExceeded {
+			reason = killedByTimeout
+		}
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		<-done
+	}
+	exitCode := -1
+	if ee, ok := waitErr.(*exec.ExitError); ok {
+		exitCode = ee.ExitCode()
+	} else if waitErr == nil {
+		exitCode = 0
+	}
+	return out.Bytes(), exitCode, reason, nil
 }
 
 const maxDiffLines = 20

@@ -94,6 +94,9 @@ func (a *Agent) SetVibeContext(v VibeContext) {
 // and follow-up model turns included) before taking the next prompt, so
 // history stays ordered and steering happens between turns.
 func (a *Agent) Run(ctx context.Context) {
+	// Nothing vibe spawns outlives the session — every run_shell process
+	// group gets reaped on the way out, `npm start &` included.
+	defer KillSpawnedGroups()
 	for {
 		select {
 		case <-ctx.Done():
