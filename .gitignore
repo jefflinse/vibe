@@ -1,2 +1,5 @@
 /vibe
 venv/
+node_modules/
+/test-this-shit/
+/test2/
