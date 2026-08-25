@@ -74,6 +74,8 @@ type model struct {
 
 	autoTheme      bool   // chameleon: theme follows album art
 	chameleonTrack string // track the current auto theme came from
+	todos          []agent.TodoItem
+	dockFocus      int // -1 = composer; >= 0 = index into todos (the attention dock)
 
 	toasts []toast
 }
@@ -120,6 +122,7 @@ func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string, ctxW
 		follow:    true,
 		beat:      newBeatState(),
 		batt:      battery{window: ctxWindow},
+		dockFocus: -1,
 	}
 	m.blocks = append(m.blocks, &block{kind: blkWelcome, accent: 0})
 	return m
@@ -147,6 +150,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scrollBy(delta)
 
 	case tea.PasteMsg:
+		if m.dockFocus >= 0 {
+			m.focusComposer()
+		}
 		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
 		msg.Content = strings.ReplaceAll(msg.Content, "\r", "\n")
 		if strings.Count(m.composer.Value(), "\n")+strings.Count(msg.Content, "\n")+1 > maxComposerLines {
@@ -175,11 +181,55 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// The attention dock: when an item is focused, keys act on it until
+	// the user returns to the composer (up/esc/typing).
+	if m.dockFocus >= 0 {
+		switch msg.String() {
+		case "ctrl+c":
+			return m, tea.Quit
+		case "down":
+			if m.dockFocus >= len(m.todos)-1 {
+				m.focusComposer()
+			} else {
+				m.dockFocus++
+			}
+			return m, nil
+		case "up":
+			m.focusComposer()
+			return m, nil
+		case "enter":
+			m.toggleDockItem()
+			return m, nil
+		case "esc":
+			m.focusComposer()
+			return m, nil
+		case "pgup":
+			m.scrollBy(-m.viewportHeight())
+			return m, nil
+		case "pgdown":
+			m.scrollBy(m.viewportHeight())
+			return m, nil
+		default:
+			// typing anywhere snaps back to the composer with the keystroke
+			m.focusComposer()
+			var cmd tea.Cmd
+			m.composer, cmd = m.composer.Update(msg)
+			return m, cmd
+		}
+	}
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "enter":
 		return m, m.submit()
+	case "down":
+		// down at the composer's last line drops into the dock — the
+		// plan lives below the cursor, where the user already is
+		if len(m.todos) > 0 && m.composer.Line() >= m.composer.LineCount()-1 {
+			m.dockFocus = 0
+			m.composer.Blur()
+			return m, nil
+		}
 	case "esc":
 		// esc while busy stops the turn (non-blocking; safe from Update).
 		// idle esc falls through to the composer so it never wipes text.
@@ -187,19 +237,35 @@ func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.agent.RequestInterrupt()
 			return m, nil
 		}
-		var cmd tea.Cmd
-		m.composer, cmd = m.composer.Update(msg)
-		return m, cmd
 	case "pgup":
 		m.scrollBy(-m.viewportHeight())
+		return m, nil
 	case "pgdown":
 		m.scrollBy(m.viewportHeight())
-	default:
-		var cmd tea.Cmd
-		m.composer, cmd = m.composer.Update(msg)
-		return m, cmd
+		return m, nil
 	}
-	return m, nil
+	var cmd tea.Cmd
+	m.composer, cmd = m.composer.Update(msg)
+	return m, cmd
+}
+
+func (m *model) focusComposer() {
+	m.dockFocus = -1
+	m.composer.Focus()
+}
+
+// toggleDockItem lets the user check items off: done↔pending,
+// blocked→pending, active→done. The agent's next update_todos wins.
+func (m *model) toggleDockItem() {
+	if m.dockFocus < 0 || m.dockFocus >= len(m.todos) {
+		return
+	}
+	item := &m.todos[m.dockFocus]
+	if item.Status == agent.TodoDone {
+		item.Status = agent.TodoPending
+	} else {
+		item.Status = agent.TodoDone
+	}
 }
 
 // submitCommand routes a command string through the composer path
@@ -227,6 +293,8 @@ func (m *model) submit() tea.Cmd {
 		m.scroll = 0
 		m.follow = true
 		m.batt.reset()
+		m.todos = nil
+		m.focusComposer()
 		if m.busy {
 			m.toast("clearing lands after this vibe finishes", th.mint)
 		}
@@ -326,6 +394,11 @@ func (m *model) applyAgentEvent(e agent.Event) {
 		}
 	case agent.EvUsage:
 		m.batt.update(e.In+e.Out, &m.toasts)
+	case agent.EvTodos:
+		m.todos = e.Todos
+		if m.dockFocus >= len(m.todos) {
+			m.focusComposer()
+		}
 	case agent.EvIdle:
 		m.finalizeAgentBlock()
 		m.busy = false
@@ -426,11 +499,17 @@ func (m *model) chatWidth() int {
 }
 
 func (m *model) viewportHeight() int {
-	fixed := 2 /*title+nowplaying*/ + m.composerHeight() + 1 /*status*/
+	fixed := 2 /*title+nowplaying*/ + m.inputBoxHeight() + 1 /*status*/
 	if len(m.toasts) > 0 {
 		fixed++
 	}
 	return max(1, m.height-fixed)
+}
+
+// inputBoxHeight is the bordered input box total: dock lines + composer
+// rows + 2 border rows.
+func (m *model) inputBoxHeight() int {
+	return m.dockHeight() + m.composerHeight()
 }
 
 func (m *model) composerHeight() int {

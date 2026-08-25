@@ -92,7 +92,66 @@ func tools() []tool {
 			},
 			fn: runShellTool,
 		},
+		{
+			def: provider.ToolDef{
+				Name:        "update_todos",
+				Description: "replace the session's plan/todo list. send the FULL list every call (it replaces, not appends). use for any multi-step task: plan up front, keep statuses current, clear with an empty list when finished.",
+				Schema:      json.RawMessage(`{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string","description":"short task description"},"status":{"type":"string","enum":["pending","active","done","blocked"],"description":"pending=not started, active=in progress now (one at a time), done=complete, blocked=needs the user to decide something"}},"required":["content","status"]}}},"required":["todos"]}`),
+			},
+			fn: updateTodosTool,
+		},
 	}
+}
+
+const maxTodoItems = 20
+
+func updateTodosTool(_ context.Context, args json.RawMessage) (string, []string, error) {
+	items, err := parseTodos(args)
+	if err != nil {
+		return "", nil, err
+	}
+	active := 0
+	for _, it := range items {
+		if it.Status == TodoActive {
+			active++
+		}
+	}
+	summary := fmt.Sprintf("plan updated: %d items, %d active", len(items), active)
+	if len(items) == 0 {
+		summary = "plan cleared ✦"
+	}
+	return summary, nil, nil
+}
+
+// parseTodos decodes update_todos arguments; invalid statuses fall back
+// to pending so a bad enum never breaks the dock.
+func parseTodos(args json.RawMessage) ([]TodoItem, error) {
+	var payload struct {
+		Todos []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(args, &payload); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	items := make([]TodoItem, 0, len(payload.Todos))
+	for _, t := range payload.Todos {
+		if strings.TrimSpace(t.Content) == "" {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(t.Status))
+		switch status {
+		case TodoPending, TodoActive, TodoDone, TodoBlocked:
+		default:
+			status = TodoPending
+		}
+		items = append(items, TodoItem{Content: t.Content, Status: status})
+		if len(items) == maxTodoItems {
+			break
+		}
+	}
+	return items, nil
 }
 
 func decodeArgs(args json.RawMessage) (map[string]any, error) {

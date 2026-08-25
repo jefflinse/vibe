@@ -12,7 +12,22 @@ const (
 	EvInterrupted
 	EvError
 	EvUsage
+	EvTodos
 )
+
+// TodoStatus values for TodoItem.
+const (
+	TodoPending = "pending"
+	TodoActive  = "active"
+	TodoDone    = "done"
+	TodoBlocked = "blocked"
+)
+
+// TodoItem is one entry of the session's plan.
+type TodoItem struct {
+	Content string
+	Status  string
+}
 
 // Event is one agent lifecycle event, projected to the TUI over a
 // buffered channel that is never closed; context cancellation is the
@@ -27,4 +42,5 @@ type Event struct {
 	Message  string
 	In       int // EvUsage: prompt tokens of the last request (≈ context consumed)
 	Out      int // EvUsage: completion tokens
+	Todos    []TodoItem
 }

@@ -82,6 +82,19 @@ func (a *Agent) armInterrupt() chan struct{} {
 	return a.interruptCh
 }
 
+// InterruptedForTest reports whether an interrupt has been requested on
+// the current interrupt channel.
+func (a *Agent) InterruptedForTest() bool {
+	a.interruptMu.Lock()
+	defer a.interruptMu.Unlock()
+	select {
+	case <-a.interruptCh:
+		return true
+	default:
+		return false
+	}
+}
+
 // SetVibeContext updates the music snapshot; advisory only, safe from
 // any goroutine.
 func (a *Agent) SetVibeContext(v VibeContext) {
@@ -228,6 +241,11 @@ func (a *Agent) turn(ctx context.Context) bool {
 				break
 			}
 			a.emit(ctx, Event{Kind: EvToolStart, ToolName: call.Name, Detail: summarizeArgs(call)})
+			if call.Name == "update_todos" {
+				if items, err := parseTodos(call.Args); err == nil {
+					a.emit(ctx, Event{Kind: EvTodos, Todos: items})
+				}
+			}
 			result, diff, err := dispatch(tctx, call)
 			a.emit(ctx, Event{Kind: EvToolEnd, ToolName: call.Name, Detail: summarizeResult(result), Diff: diff, Failed: err != nil})
 			if err != nil {

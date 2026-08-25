@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/jefflinse/vibe/internal/agent"
 )
 
 var taglines = []string{
@@ -154,9 +156,62 @@ func (m *model) nowPlayingView(w int) string {
 	return truncateText(left+"  "+right, w)
 }
 
-// composerView is the input box: rounded border whose color breathes
-// with the beat (dim between beats, accent-hot on each pulse). During
-// a drop it goes double-bordered and strobes at frame rate.
+// The dock: the plan renders INSIDE the input box, above the composer
+// line — always in view, arrow-reachable from the cursor's home.
+const maxDockItems = 5
+
+func (m *model) dockHeight() int {
+	n := len(m.todos)
+	if n == 0 {
+		return 0
+	}
+	if n > maxDockItems {
+		return maxDockItems + 1 // 5 items + "… +N more"
+	}
+	return n
+}
+
+func (m *model) dockLines(inner int) []string {
+	if len(m.todos) == 0 {
+		return nil
+	}
+	var out []string
+	for i, item := range m.todos {
+		if len(out) == maxDockItems {
+			out = append(out, stDim().Render(fmt.Sprintf("  … +%d more", len(m.todos)-maxDockItems)))
+			break
+		}
+		out = append(out, m.dockLine(i, item, inner))
+	}
+	return out
+}
+
+func (m *model) dockLine(i int, item agent.TodoItem, width int) string {
+	var status, body string
+	switch item.Status {
+	case agent.TodoActive:
+		status = accentStyle(m.liveAccent()).Render("◐")
+		body = accentStyle(m.liveAccent()).Render(truncateText(sanitize(item.Content), width))
+	case agent.TodoDone:
+		status = stDim().Render("✓")
+		body = stDim().Strikethrough(true).Render(truncateText(sanitize(item.Content), width))
+	case agent.TodoBlocked:
+		status = accentStyle(th.orange).Render("⚠")
+		body = accentStyle(th.orange).Render(truncateText(sanitize(item.Content), width))
+	default:
+		status = stDim().Render("○")
+		body = stText().Render(truncateText(sanitize(item.Content), width))
+	}
+	if i == m.dockFocus {
+		return accentStyle(m.liveAccent()).Bold(true).Render("▸ ") + status + " " + body
+	}
+	return "  " + status + " " + body
+}
+
+// composerView is the input box: the attention dock (when the agent
+// keeps a plan) stacked above the composer, inside a rounded border
+// whose color breathes with the beat (dim between beats, accent-hot on
+// each pulse). During a drop it goes double-bordered and strobes.
 func (m *model) composerView(w int) string {
 	border := lipgloss.RoundedBorder()
 	color := blendHex(th.border, accentHex(m.beat.beat), 0.2+0.7*m.beat.pulse(m.now))
@@ -169,7 +224,9 @@ func (m *model) composerView(w int) string {
 		BorderForeground(lipgloss.Color(color)).
 		Padding(0, 1).
 		Width(w - 2)
-	return style.Render(m.composer.View())
+	lines := m.dockLines(w - 6)
+	lines = append(lines, strings.Split(m.composer.View(), "\n")...)
+	return style.Render(strings.Join(lines, "\n"))
 }
 
 func (m *model) statusView(w int) string {
@@ -185,6 +242,11 @@ func (m *model) statusView(w int) string {
 		state = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Render("✦ chill")
 	}
 	hintParts := []string{"enter send", "shift+enter newline", "/clear", "pgup/pgdn scroll"}
+	if m.dockFocus >= 0 {
+		hintParts = []string{"enter toggle", "esc back", "↑↓ plan"}
+	} else if len(m.todos) > 0 {
+		hintParts = append([]string{"↓ plan"}, hintParts...)
+	}
 	if m.busy {
 		hintParts = append([]string{"esc interrupt"}, hintParts...)
 	}
