@@ -41,9 +41,8 @@ func waitMusicEvent(ch <-chan music.State) tea.Cmd {
 
 const maxComposerLines = 10000
 
-// defaultChatWidth caps the chat column for readability; VIBE_WIDTH
-// overrides it (large values effectively fill the terminal).
-const defaultChatWidth = 100
+// widthCap <= 0 means no cap: the layout fills the terminal width.
+// VIBE_WIDTH sets a cap for those who want one.
 
 type toast struct {
 	text  string
@@ -116,7 +115,7 @@ func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string, ctxW
 		modelName: modelName,
 		composer:  ti,
 		width:     80,
-		widthCap:  defaultChatWidth,
+		widthCap:  0, // fill the terminal; VIBE_WIDTH can set a cap
 		height:    24,
 		follow:    true,
 		beat:      newBeatState(),
@@ -420,7 +419,10 @@ func (m *model) expireToasts() {
 }
 
 func (m *model) chatWidth() int {
-	return max(20, min(m.width, m.widthCap))
+	if m.widthCap > 0 {
+		return max(20, min(m.width, m.widthCap))
+	}
+	return max(20, m.width)
 }
 
 func (m *model) viewportHeight() int {

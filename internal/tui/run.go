@@ -47,7 +47,8 @@ func Run() error {
 	}
 	client.Model = model
 
-	widthCap := defaultChatWidth
+	// unset: fill the terminal width. set: cap the chat column.
+	widthCap := 0
 	if v := os.Getenv("VIBE_WIDTH"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 20 {
 			widthCap = n
