@@ -32,9 +32,9 @@ func Run() error {
 	}
 	if model == "" || ctxWindow == 8192 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if infos, err := client.ListModels(ctx); err == nil && len(infos) > 0 {
+		if infos, err := client.Discover(ctx); err == nil && len(infos) > 0 {
 			if model == "" {
-				model = infos[0].ID
+				model = openai.PickDefault(infos)
 			}
 			for _, mi := range infos {
 				if mi.ID == model && mi.ContextWindow > 0 && os.Getenv("VIBE_CONTEXT_WINDOW") == "" {

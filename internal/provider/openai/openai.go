@@ -12,6 +12,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,10 +38,74 @@ func (c *Client) httpClient() *http.Client {
 // ModelInfo describes one model the server offers.
 type ModelInfo struct {
 	ID            string
-	ContextWindow int // 0 = unknown
+	ContextWindow int  // 0 = unknown
+	Loaded        bool // LM Studio native API reports load state
+	ToolUse       bool // model advertises tool calling
+	Embedding     bool // text-embedding model — never a valid chat default
 }
 
-// ListModels returns the models the server offers, sorted by ID.
+// Discover queries the server for model metadata. It first tries LM
+// Studio's native /api/v0/models (rich: load state, context window,
+// capabilities), then falls back to the OpenAI-compatible /v1/models
+// with embedding heuristics. Either way the result is sorted by ID.
+func (c *Client) Discover(ctx context.Context) ([]ModelInfo, error) {
+	if infos, err := c.listModelsNative(ctx); err == nil && len(infos) > 0 {
+		return infos, nil
+	}
+	return c.ListModels(ctx)
+}
+
+// listModelsNative reads LM Studio's /api/v0/models, which the
+// OpenAI-compatible endpoint doesn't exist at. Returns an error for any
+// other server (which just means "use the fallback").
+func (c *Client) listModelsNative(ctx context.Context) ([]ModelInfo, error) {
+	root := strings.TrimSuffix(c.BaseURL, "/v1")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/api/v0/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("native models: %s", resp.Status)
+	}
+	var out struct {
+		Data []struct {
+			ID               string   `json:"id"`
+			Type             string   `json:"type"`
+			State            string   `json:"state"`
+			MaxContextLength int      `json:"max_context_length"`
+			Capabilities     []string `json:"capabilities"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	infos := make([]ModelInfo, 0, len(out.Data))
+	for _, m := range out.Data {
+		if m.ID == "" {
+			continue
+		}
+		infos = append(infos, ModelInfo{
+			ID:            m.ID,
+			ContextWindow: m.MaxContextLength,
+			Loaded:        m.State == "loaded",
+			ToolUse:       slices.Contains(m.Capabilities, "tool_use"),
+			Embedding:     m.Type == "embed",
+		})
+	}
+	sort.Slice(infos, func(i, j int) bool { return infos[i].ID < infos[j].ID })
+	return infos, nil
+}
+
+// ListModels returns the models the server offers via the
+// OpenAI-compatible endpoint, sorted by ID.
 func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/models", nil)
 	if err != nil {
@@ -63,7 +128,7 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 			ID               string `json:"id"`
 			MaxContextLength int    `json:"max_context_length"`
 			ContextLength    int    `json:"context_length"`
-			MaxTokens        int    `json:"max_tokens"` // some servers use this for window
+			MaxTokens        int    `json:"max_tokens"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -81,10 +146,49 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 		if w == 0 {
 			w = m.MaxTokens
 		}
-		ids = append(ids, ModelInfo{ID: m.ID, ContextWindow: w})
+		ids = append(ids, ModelInfo{ID: m.ID, ContextWindow: w, Embedding: looksLikeEmbedding(m.ID)})
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i].ID < ids[j].ID })
 	return ids, nil
+}
+
+// looksLikeEmbedding filters text-embedding/rerank models from the
+// OpenAI-compatible list, where nothing else marks them — they can
+// never be a valid chat default.
+func looksLikeEmbedding(id string) bool {
+	i := strings.ToLower(id)
+	return strings.Contains(i, "embed") || strings.Contains(i, "bge-") || strings.Contains(i, "rerank")
+}
+
+// PickDefault chooses the model vibe uses when VIBE_MODEL is unset:
+// the loaded tool-capable chat model if the server says one exists,
+// else the alphabetically-first tool-capable chat model, else the
+// first non-embedding model, else whatever is there.
+func PickDefault(infos []ModelInfo) string {
+	if len(infos) == 0 {
+		return ""
+	}
+	var firstNonEmbed string
+	for _, mi := range infos {
+		if mi.Embedding {
+			continue
+		}
+		if firstNonEmbed == "" {
+			firstNonEmbed = mi.ID
+		}
+		if mi.Loaded && mi.ToolUse {
+			return mi.ID
+		}
+	}
+	for _, mi := range infos {
+		if !mi.Embedding && mi.ToolUse {
+			return mi.ID
+		}
+	}
+	if firstNonEmbed != "" {
+		return firstNonEmbed
+	}
+	return infos[0].ID
 }
 
 // ---- request wire types ----
