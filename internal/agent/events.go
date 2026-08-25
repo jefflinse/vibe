@@ -10,6 +10,7 @@ const (
 	EvToolEnd
 	EvIdle
 	EvError
+	EvUsage
 )
 
 // Event is one agent lifecycle event, projected to the TUI over a
@@ -20,6 +21,9 @@ type Event struct {
 	Text     string // EvAgentText: delta
 	ToolName string
 	Detail   string // EvToolStart: args summary; EvToolEnd: result summary
-	Failed   bool   // EvToolEnd
-	Message  string // EvError
+	Diff     []string
+	Failed   bool // EvToolEnd
+	Message  string
+	In       int // EvUsage: prompt tokens of the last request (≈ context consumed)
+	Out      int // EvUsage: completion tokens
 }

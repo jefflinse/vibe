@@ -18,6 +18,7 @@ type State struct {
 	App     string
 	Track   string
 	Artist  string
+	Genre   string
 	BPM     int
 	Playing bool
 }
@@ -29,10 +30,14 @@ tell application "Music"
 	set n to name of t
 	set a to artist of t
 	set b to 0
+	set g to ""
 	try
 		set b to BPM of t as integer
 	end try
-	return n & "|" & a & "|" & (b as text)
+	try
+		set g to genre of t as text
+	end try
+	return n & "|" & a & "|" & (b as text) & "|" & g
 end tell`
 
 const spotifyScript = `if application "Spotify" is not running then return ""
@@ -94,15 +99,19 @@ func runScript(script string) (string, error) {
 }
 
 func parseTrack(out, app string) (State, bool) {
-	parts := strings.SplitN(strings.TrimSpace(out), "|", 3)
-	if len(parts) != 3 || parts[0] == "" {
+	parts := strings.SplitN(strings.TrimSpace(out), "|", 4)
+	if len(parts) < 3 || parts[0] == "" {
 		return State{}, false
 	}
 	bpm, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+	genre := ""
+	if len(parts) == 4 {
+		genre = strings.TrimSpace(parts[3])
+	}
 	if bpm <= 0 {
 		bpm = inferredBPM(parts[0], parts[1])
 	}
-	return State{App: app, Track: parts[0], Artist: parts[1], BPM: bpm, Playing: true}, true
+	return State{App: app, Track: parts[0], Artist: parts[1], Genre: genre, BPM: bpm, Playing: true}, true
 }
 
 // inferredBPM deterministically maps a track to a tempo in 72–138 bpm so

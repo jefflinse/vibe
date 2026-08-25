@@ -49,6 +49,12 @@ type Request struct {
 	Tools    []ToolDef
 }
 
+// Usage is the vendor-reported token accounting for one call.
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+}
+
 // ChunkKind discriminates stream chunks.
 type ChunkKind int
 
@@ -56,6 +62,7 @@ const (
 	ChunkText     ChunkKind = iota + 1 // delta of assistant text
 	ChunkToolCall                      // one COMPLETE tool call (adapters coalesce deltas)
 	ChunkStop                          // terminal; StopReason is set
+	ChunkUsage                         // token usage (typically once, at end)
 )
 
 // Chunk is one element of a model stream.
@@ -64,6 +71,7 @@ type Chunk struct {
 	Text       string
 	ToolCall   *ToolCall
 	StopReason string
+	Usage      *Usage
 }
 
 // Provider streams model output. Errors are delivered in-stream; after a

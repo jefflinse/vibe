@@ -8,7 +8,6 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/compat"
 
 	"github.com/jefflinse/vibe/internal/agent"
 	"github.com/jefflinse/vibe/internal/music"
@@ -66,11 +65,12 @@ type model struct {
 	music     music.State
 	now       time.Time
 	dropUntil time.Time
+	batt      battery
 
 	toasts []toast
 }
 
-func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string) *model {
+func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string, ctxWindow int) *model {
 	ti := textarea.New()
 	ti.Placeholder = "drop those vibes... ✦"
 	ti.ShowLineNumbers = false
@@ -95,7 +95,7 @@ func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string) *mod
 	styles.Focused.Base = plain
 	styles.Focused.CursorLine = plain
 	styles.Focused.Text = plain
-	styles.Focused.Placeholder = plain.Foreground(cMuted)
+	styles.Focused.Placeholder = plain.Foreground(lipgloss.Color(th.muted))
 	styles.Focused.EndOfBuffer = plain
 	styles.Blurred = styles.Focused
 	ti.SetStyles(styles)
@@ -110,6 +110,7 @@ func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string) *mod
 		height:    24,
 		follow:    true,
 		beat:      newBeatState(),
+		batt:      battery{window: ctxWindow},
 	}
 	m.blocks = append(m.blocks, &block{kind: blkWelcome, accent: 0})
 	return m
@@ -140,7 +141,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
 		msg.Content = strings.ReplaceAll(msg.Content, "\r", "\n")
 		if strings.Count(m.composer.Value(), "\n")+strings.Count(msg.Content, "\n")+1 > maxComposerLines {
-			m.toast("that paste is a LOT — even for me", cErr)
+			m.toast("that paste is a LOT — even for me", th.err)
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -199,21 +200,51 @@ func (m *model) submit() tea.Cmd {
 		)
 		m.scroll = 0
 		m.follow = true
+		m.batt.reset()
 		if m.busy {
-			m.toast("clearing lands after this vibe finishes", cMint)
+			m.toast("clearing lands after this vibe finishes", th.mint)
 		}
 		return func() tea.Msg {
 			m.agent.Controls <- agent.CtrlClear
 			return nil
 		}
 	}
+	if cmd, handled := m.themeCommand(text); handled {
+		return cmd
+	}
 	m.blocks = append(m.blocks, &block{kind: blkUser, text: text, accent: m.beat.beat})
 	if m.busy {
-		m.toast("queued ✦ it'll catch the next wave", cMint)
+		m.toast("queued ✦ it'll catch the next wave", th.mint)
 	}
 	return func() tea.Msg {
 		m.agent.Prompts <- text
 		return nil
+	}
+}
+
+// themeCommand handles "/theme" and "/theme <name>".
+func (m *model) themeCommand(text string) (tea.Cmd, bool) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || fields[0] != "/theme" {
+		return nil, false
+	}
+	if len(fields) == 1 {
+		m.toast("themes: "+strings.Join(themeOrder, " · "), th.cyan)
+		return nil, true
+	}
+	name := strings.ToLower(fields[1])
+	if !setTheme(name) {
+		m.toast("no theme called "+name+" (themes: "+strings.Join(themeOrder, " · ")+")", th.err)
+		return nil, true
+	}
+	m.clearBlockCaches()
+	m.toast("theme: "+name+" ✦", th.pink)
+	return nil, true
+}
+
+func (m *model) clearBlockCaches() {
+	for _, b := range m.blocks {
+		b.cached, b.cachedW = nil, 0
 	}
 }
 
@@ -242,9 +273,12 @@ func (m *model) applyAgentEvent(e agent.Event) {
 				b.running = false
 				b.failed = e.Failed
 				b.result = e.Detail
+				b.diff = e.Diff
 				break
 			}
 		}
+	case agent.EvUsage:
+		m.batt.update(e.In+e.Out, &m.toasts)
 	case agent.EvIdle:
 		m.finalizeAgentBlock()
 		m.busy = false
@@ -252,7 +286,7 @@ func (m *model) applyAgentEvent(e agent.Event) {
 		m.finalizeAgentBlock()
 		m.blocks = append(m.blocks, &block{kind: blkError, text: e.Message, accent: m.beat.beat})
 		m.busy = false
-		m.toast(e.Message, cErr)
+		m.toast(e.Message, th.err)
 	}
 	m.clampScroll()
 }
@@ -280,9 +314,9 @@ func (m *model) applyMusic(s music.State) {
 	})
 	if drop, msg := detectDrop(prev, s); drop {
 		m.dropUntil = time.Now().Add(dropDuration)
-		m.toast(msg, cOrange)
+		m.toast(msg, th.orange)
 	} else if s.Playing && s.Track != "" && (s.Track != prev.Track || s.App != prev.App) {
-		m.toast("now playing — "+s.Track, cPink)
+		m.toast("now playing — "+s.Track, th.pink)
 	}
 }
 
@@ -300,8 +334,8 @@ func (m *model) liveAccent() string {
 	return accentHex(m.beat.beat)
 }
 
-func (m *model) toast(text string, color compat.AdaptiveColor) {
-	m.toasts = append(m.toasts, toast{text: text, style: lipgloss.NewStyle().Foreground(color), at: time.Now()})
+func (m *model) toast(text string, color string) {
+	m.toasts = append(m.toasts, toast{text: text, style: lipgloss.NewStyle().Foreground(lipgloss.Color(color)), at: time.Now()})
 	if len(m.toasts) > 3 {
 		m.toasts = m.toasts[1:]
 	}

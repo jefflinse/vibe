@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ const (
 
 type tool struct {
 	def provider.ToolDef
-	fn  func(ctx context.Context, args json.RawMessage) (string, error)
+	fn  func(ctx context.Context, args json.RawMessage) (string, []string, error)
 }
 
 func toolDefs() []provider.ToolDef {
@@ -34,13 +35,13 @@ func toolDefs() []provider.ToolDef {
 	return defs
 }
 
-func dispatch(ctx context.Context, call provider.ToolCall) (string, error) {
+func dispatch(ctx context.Context, call provider.ToolCall) (string, []string, error) {
 	for _, t := range tools() {
 		if t.def.Name == call.Name {
 			return t.fn(ctx, call.Args)
 		}
 	}
-	return "", fmt.Errorf("unknown tool %q", call.Name)
+	return "", nil, fmt.Errorf("unknown tool %q", call.Name)
 }
 
 func tools() []tool {
@@ -107,87 +108,93 @@ func argString(m map[string]any, field string) (string, error) {
 	return v, nil
 }
 
-func readFileTool(_ context.Context, args json.RawMessage) (string, error) {
+func readFileTool(_ context.Context, args json.RawMessage) (string, []string, error) {
 	m, err := decodeArgs(args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path, err := argString(m, "path")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(data) > maxReadBytes {
-		return string(data[:maxReadBytes]) + fmt.Sprintf("\n…truncated (%d bytes shown of %d)", maxReadBytes, len(data)), nil
+		return string(data[:maxReadBytes]) + fmt.Sprintf("\n…truncated (%d bytes shown of %d)", maxReadBytes, len(data)), nil, nil
 	}
-	return string(data), nil
+	return string(data), nil, nil
 }
 
-func writeFileTool(_ context.Context, args json.RawMessage) (string, error) {
+func writeFileTool(_ context.Context, args json.RawMessage) (string, []string, error) {
 	m, err := decodeArgs(args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path, err := argString(m, "path")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	content, _ := m["content"].(string)
 	if err := os.MkdirAll(filepath.Dir(filepath.Clean(path)), 0o755); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	var diff []string
+	if old, err := os.ReadFile(filepath.Clean(path)); err == nil {
+		diff = lineDiff(string(old), content, maxDiffLines)
+	} else {
+		diff = allAdded(content, maxDiffLines)
 	}
 	if err := os.WriteFile(filepath.Clean(path), []byte(content), 0o644); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("wrote %s (%d bytes)", path, len(content)), nil
+	return fmt.Sprintf("wrote %s (%d bytes)", path, len(content)), diff, nil
 }
 
-func editFileTool(_ context.Context, args json.RawMessage) (string, error) {
+func editFileTool(_ context.Context, args json.RawMessage) (string, []string, error) {
 	m, err := decodeArgs(args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path, err := argString(m, "path")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	old, err := argString(m, "old_string")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	replacement, _ := m["new_string"].(string)
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	switch n := strings.Count(string(data), old); {
 	case n == 0:
-		return "", fmt.Errorf("old_string not found in %s", path)
+		return "", nil, fmt.Errorf("old_string not found in %s", path)
 	case n > 1:
-		return "", fmt.Errorf("old_string appears %d times in %s — add more surrounding context so it matches once", n, path)
+		return "", nil, fmt.Errorf("old_string appears %d times in %s — add more surrounding context so it matches once", n, path)
 	}
 	updated := strings.Replace(string(data), old, replacement, 1)
 	if err := os.WriteFile(filepath.Clean(path), []byte(updated), 0o644); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("edited %s", path), nil
+	return fmt.Sprintf("edited %s", path), lineDiff(string(data), updated, maxDiffLines), nil
 }
 
-func listDirTool(_ context.Context, args json.RawMessage) (string, error) {
+func listDirTool(_ context.Context, args json.RawMessage) (string, []string, error) {
 	m, err := decodeArgs(args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path, err := argString(m, "path")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	entries, err := os.ReadDir(filepath.Clean(path))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var sb strings.Builder
 	for i, e := range entries {
@@ -205,17 +212,17 @@ func listDirTool(_ context.Context, args json.RawMessage) (string, error) {
 			fmt.Fprintf(&sb, "%s\n", e.Name())
 		}
 	}
-	return sb.String(), nil
+	return sb.String(), nil, nil
 }
 
-func runShellTool(ctx context.Context, args json.RawMessage) (string, error) {
+func runShellTool(ctx context.Context, args json.RawMessage) (string, []string, error) {
 	m, err := decodeArgs(args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	command, err := argString(m, "command")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, shellTimeout)
 	defer cancel()
@@ -228,7 +235,7 @@ func runShellTool(ctx context.Context, args json.RawMessage) (string, error) {
 		if ee, ok := err.(*exec.ExitError); ok {
 			fmt.Fprintf(&sb, "exit %d\n", ee.ExitCode())
 		} else {
-			return "", fmt.Errorf("failed to run: %w", err)
+			return "", nil, fmt.Errorf("failed to run: %w", err)
 		}
 	} else {
 		sb.WriteString("exit 0\n")
@@ -239,7 +246,54 @@ func runShellTool(ctx context.Context, args json.RawMessage) (string, error) {
 	} else {
 		sb.Write(out)
 	}
-	return sb.String(), nil
+	return sb.String(), nil, nil
+}
+
+const maxDiffLines = 20
+
+// lineDiff renders the changed region between two texts as +/- lines:
+// common prefix and suffix are trimmed, the differing middle is shown.
+// Exact for typical edit_file replacements and O(n) always.
+func lineDiff(oldText, newText string, maxLines int) []string {
+	o := strings.Split(oldText, "\n")
+	n := strings.Split(newText, "\n")
+	p := 0
+	for p < len(o) && p < len(n) && o[p] == n[p] {
+		p++
+	}
+	s := 0
+	for s < len(o)-p && s < len(n)-p && o[len(o)-1-s] == n[len(n)-1-s] {
+		s++
+	}
+	var out []string
+	for _, l := range o[p : len(o)-s] {
+		out = append(out, "-"+l)
+	}
+	for _, l := range n[p : len(n)-s] {
+		out = append(out, "+"+l)
+	}
+	return capDiff(out, maxLines)
+}
+
+// allAdded renders a brand-new file as + lines.
+func allAdded(text string, maxLines int) []string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		out = append(out, "+"+l)
+	}
+	return capDiff(out, maxLines)
+}
+
+func capDiff(lines []string, maxLines int) []string {
+	lines = slices.Clone(lines)
+	if len(lines) == 0 {
+		return nil
+	}
+	if len(lines) > maxLines {
+		rest := len(lines) - maxLines
+		lines = append(lines[:maxLines], fmt.Sprintf("… %d more changed lines", rest))
+	}
+	return lines
 }
 
 func summarizeArgs(call provider.ToolCall) string {

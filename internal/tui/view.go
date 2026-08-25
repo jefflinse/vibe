@@ -66,43 +66,86 @@ func (m *model) chatLines(w int) []string {
 func (m *model) titleView(w int) string {
 	title := accentStyle(m.liveAccent()).Bold(true).Render("✦ vibe ✦")
 	if m.dropping() {
-		tag := stErr.Render("~ " + dropTaglines[(m.beat.frame/2)%len(dropTaglines)] + " ~")
-		if line := joinSpaced(w, []string{title, tag}, m.modelNameLabel()); line != "" {
+		tag := stErr().Render("~ " + dropTaglines[(m.beat.frame/2)%len(dropTaglines)] + " ~")
+		if line := joinSpaced(w, []string{title, tag}, m.titleRight()); line != "" {
 			return line
 		}
 		return truncateText(title+"  "+tag, w)
 	}
-	tag := stDim.Render("~ " + taglines[(m.beat.beat/8)%len(taglines)] + " ~")
-	if line := joinSpaced(w, []string{title, tag}, m.modelNameLabel()); line != "" {
+	tag := stDim().Render("~ " + taglines[(m.beat.beat/8)%len(taglines)] + " ~")
+	if m.batt.stage > 0 {
+		tag = accentStyle(batteryStageColor(max(m.batt.stage, 1))).Bold(true).
+			Render("~ " + m.batt.tagline() + " ~")
+	}
+	if line := joinSpaced(w, []string{title, tag}, m.titleRight()); line != "" {
 		return line
 	}
-	return truncateText(title+"  "+m.modelNameLabel(), w)
+	return truncateText(title+"  "+m.titleRight(), w)
+}
+
+// titleRight is the title bar's right side: model + vibe battery.
+func (m *model) titleRight() string {
+	right := m.modelNameLabel()
+	if batt := m.batteryLabel(); batt != "" {
+		right = right + "  " + batt
+	}
+	return right
+}
+
+// batteryLabel renders the context-window meter: a ten-cell bar that
+// shifts mint → yellow → orange → red, flashing past critical.
+func (m *model) batteryLabel() string {
+	if m.batt.used <= 0 || m.batt.window <= 0 {
+		return ""
+	}
+	frac := m.batt.frac()
+	cells := 10
+	fill := int(frac*float64(cells) + 0.5)
+	if fill > cells {
+		fill = cells
+	}
+	color := th.mint
+	switch {
+	case frac >= 0.80:
+		color = th.err
+	case frac >= 0.65:
+		color = th.orange
+	case frac >= 0.50:
+		color = th.yellow
+	}
+	glyph := "█"
+	if frac >= 0.80 && m.beat.frame%2 == 0 {
+		glyph = "▓" // critical: the bar itself panics
+	}
+	bar := strings.Repeat(glyph, fill) + strings.Repeat("░", cells-fill)
+	st := lipgloss.NewStyle().Foreground(lipgloss.Color(color))
+	return st.Render("🔋"+bar) + st.Render(fmt.Sprintf("%d%%", int(frac*100+0.5)))
 }
 
 func (m *model) modelNameLabel() string {
 	if m.modelName == "" {
-		return stDim.Render("no model · set VIBE_MODEL")
+		return stDim().Render("no model · set VIBE_MODEL")
 	}
-	return stDim.Render(m.modelName)
+	return stDim().Render(m.modelName)
 }
 
 func (m *model) nowPlayingView(w int) string {
 	if !m.music.Playing || m.music.Track == "" {
-		left := stDim.Render("♪ silence — ambient mode")
+		left := stDim().Render("♪ silence — ambient mode")
 		eq := m.beat.ambientEQ(m.now)
-		right := stDim.Render("60bpm")
+		right := stDim().Render("60bpm")
 		if line := joinSpaced(w, []string{left, eq}, right); line != "" {
 			return line
 		}
 		return truncateText(left+"  "+right, w)
 	}
 	left := accentStyle(m.liveAccent()).Render("♪") + " " +
-		stText.Render(truncateText(sanitize(m.music.Track+" — "+m.music.Artist), max(10, w-20)))
+		stText().Render(truncateText(sanitize(m.music.Track+" — "+m.music.Artist), max(10, w-20)))
 	eq := m.beat.eq(m.now, 1)
 	if m.dropping() {
 		eq = m.beat.eqDrop(m.now)
 	}
-	right := stDim.Render(fmt.Sprintf("%dbpm", m.music.BPM))
+	right := stDim().Render(fmt.Sprintf("%dbpm", m.music.BPM))
 	if line := joinSpaced(w, []string{left, eq}, right); line != "" {
 		return line
 	}
@@ -114,7 +157,7 @@ func (m *model) nowPlayingView(w int) string {
 // a drop it goes double-bordered and strobes at frame rate.
 func (m *model) composerView(w int) string {
 	border := lipgloss.RoundedBorder()
-	color := blendHex(cBorder, accentHex(m.beat.beat), 0.2+0.7*m.beat.pulse(m.now))
+	color := blendHex(th.border, accentHex(m.beat.beat), 0.2+0.7*m.beat.pulse(m.now))
 	if m.dropping() {
 		border = lipgloss.DoubleBorder()
 		color = m.liveAccent()
@@ -131,16 +174,16 @@ func (m *model) statusView(w int) string {
 	var state string
 	switch {
 	case m.busy && m.dropping():
-		state = accentStyle(m.liveAccent()).Render(m.beat.spinner()+" vibing…") + " " + stErr.Render("🔥")
+		state = accentStyle(m.liveAccent()).Render(m.beat.spinner()+" vibing…") + " " + stErr().Render("🔥")
 	case m.busy:
 		state = accentStyle(m.liveAccent()).Render(m.beat.spinner() + " vibing…")
 	case m.dropping():
-		state = stErr.Bold(true).Render("🔥 LIT")
+		state = stErr().Bold(true).Render("🔥 LIT")
 	default:
-		state = lipgloss.NewStyle().Foreground(cMint).Render("✦ chill")
+		state = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Render("✦ chill")
 	}
-	hints := stDim.Render("enter send · shift+enter newline · /clear · pgup/pgdn scroll")
-	right := stDim.Render("ctrl+c exit")
+	hints := stDim().Render("enter send · shift+enter newline · /clear · pgup/pgdn scroll")
+	right := stDim().Render("ctrl+c exit")
 	if line := joinSpaced(w, []string{state, hints}, right); line != "" {
 		return line
 	}

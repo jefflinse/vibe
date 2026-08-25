@@ -30,5 +30,9 @@ func systemPrompt(v VibeContext) string {
 	if !v.Playing || v.Track == "" {
 		return vibePrompt + "\n\nnothing is playing right now — ambient mode. keep it mellow."
 	}
-	return vibePrompt + fmt.Sprintf("\n\nNOW PLAYING: %s — %s (%d bpm, via %s). let it set your pace.", v.Track, v.Artist, v.BPM, v.App)
+	p := vibePrompt + fmt.Sprintf("\n\nNOW PLAYING: %s — %s (%s, %d bpm, via %s). let it set your pace.", v.Track, v.Artist, v.Genre, v.BPM, v.App)
+	if d := personaDirective(v.Genre, v.BPM); d != "" {
+		p += "\nTONE: " + d
+	}
+	return p
 }

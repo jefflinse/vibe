@@ -3,7 +3,7 @@ package tui
 import (
 	"context"
 	"os"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,11 +24,24 @@ func Run() error {
 		APIKey:  os.Getenv("VIBE_API_KEY"),
 	}
 	model := os.Getenv("VIBE_MODEL")
-	if model == "" {
+	ctxWindow := 8192
+	if v := os.Getenv("VIBE_CONTEXT_WINDOW"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ctxWindow = n
+		}
+	}
+	if model == "" || ctxWindow == 8192 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if ids, err := client.ListModels(ctx); err == nil && len(ids) > 0 {
-			sort.Strings(ids)
-			model = ids[0]
+		if infos, err := client.ListModels(ctx); err == nil && len(infos) > 0 {
+			if model == "" {
+				model = infos[0].ID
+			}
+			for _, mi := range infos {
+				if mi.ID == model && mi.ContextWindow > 0 && os.Getenv("VIBE_CONTEXT_WINDOW") == "" {
+					ctxWindow = mi.ContextWindow
+					break
+				}
+			}
 		}
 		cancel()
 	}
@@ -42,7 +55,7 @@ func Run() error {
 	musicCh := make(chan music.State, 8)
 	go music.Poll(ctx, musicCh)
 
-	p := tea.NewProgram(newModel(a, musicCh, model))
+	p := tea.NewProgram(newModel(a, musicCh, model, ctxWindow))
 	_, err := p.Run()
 	cancel()
 	return err

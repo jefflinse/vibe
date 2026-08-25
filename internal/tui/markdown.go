@@ -54,9 +54,9 @@ func renderMarkdownBlocksWithSpacing(parent ast.Node, source []byte, width int, 
 			appendBlock(wrapMarkdownText(renderMarkdownInline(n, source), width))
 		case *ast.Heading:
 			lines := wrapMarkdownText(renderMarkdownInline(n, source), width)
-			style := stText.Bold(true)
+			style := stText().Bold(true)
 			if n.Level <= 2 {
-				style = stHeading.Bold(true)
+				style = stHeading().Bold(true)
 			}
 			for i := range lines {
 				lines[i] = style.Render(lines[i])
@@ -69,7 +69,7 @@ func renderMarkdownBlocksWithSpacing(parent ast.Node, source []byte, width int, 
 		case *ast.Blockquote:
 			lines := renderMarkdownBlocks(n, source, width-2)
 			for i := range lines {
-				lines[i] = stDim.Render("│ ") + lines[i]
+				lines[i] = stDim().Render("│ ") + lines[i]
 			}
 			appendBlock(lines)
 		case *ast.FencedCodeBlock:
@@ -77,7 +77,7 @@ func renderMarkdownBlocksWithSpacing(parent ast.Node, source []byte, width int, 
 		case *ast.CodeBlock:
 			appendBlock(renderMarkdownCode(n.Lines(), "", source, width))
 		case *ast.ThematicBreak:
-			appendBlock([]string{stDim.Render(strings.Repeat("─", min(width, 24)))})
+			appendBlock([]string{stDim().Render(strings.Repeat("─", min(width, 24)))})
 		case *ast.TextBlock:
 			if n.HasChildren() {
 				appendBlock(wrapMarkdownText(renderMarkdownInline(n, source), width))
@@ -111,7 +111,7 @@ func renderMarkdownList(list *ast.List, source []byte, width int) []string {
 		}
 		for i, line := range lines {
 			if i == 0 {
-				out = append(out, stText.Render(marker)+" "+line)
+				out = append(out, stText().Render(marker)+" "+line)
 			} else {
 				out = append(out, strings.Repeat(" ", prefixWidth)+line)
 			}
@@ -196,18 +196,18 @@ func renderMarkdownTable(table *extast.Table, source []byte, width int) []string
 				}
 				cell = alignMarkdownTableCell(cell, widths[column], tableAlignment(table, column))
 				if row.header {
-					cell = stText.Bold(true).Render(ansi.Strip(cell))
+					cell = stText().Bold(true).Render(ansi.Strip(cell))
 				}
 				parts[column] = cell
 			}
-			out = append(out, strings.Join(parts, stDim.Render(" │ ")))
+			out = append(out, strings.Join(parts, stDim().Render(" │ ")))
 		}
 		if row.header {
 			parts := make([]string, columns)
 			for column := range columns {
 				parts[column] = strings.Repeat("─", widths[column])
 			}
-			out = append(out, stDim.Render(strings.Join(parts, "─┼─")))
+			out = append(out, stDim().Render(strings.Join(parts, "─┼─")))
 		}
 	}
 	return out
@@ -241,7 +241,7 @@ func renderStackedMarkdownTable(rows []markdownTableRow, width int) []string {
 	if len(rows) == 0 {
 		var out []string
 		for _, header := range headers {
-			out = append(out, wrapTableCell(styleMarkdownText(ansi.Strip(header), stText.Bold(true).Render), width)...)
+			out = append(out, wrapTableCell(styleMarkdownText(ansi.Strip(header), stText().Bold(true).Render), width)...)
 		}
 		return out
 	}
@@ -256,7 +256,7 @@ func renderStackedMarkdownTable(rows []markdownTableRow, width int) []string {
 				label = ansi.Strip(headers[column])
 			}
 			label = ansi.Truncate(label, max(0, width-1), "…")
-			prefix := stText.Bold(true).Render(label+":") + " "
+			prefix := stText().Bold(true).Render(label+":") + " "
 			available := width - lipgloss.Width(prefix)
 			if available < 8 {
 				out = append(out, strings.TrimSuffix(prefix, " "))
@@ -327,15 +327,15 @@ func renderMarkdownCode(lines *text.Segments, language string, source []byte, wi
 	hl := highlightCode(raw.String(), language)
 	var out []string
 	if language != "" {
-		out = append(out, stDim.Render(language))
+		out = append(out, stDim().Render(language))
 	}
 	if len(hl) == 0 {
-		out = append(out, stDim.Render("│"))
+		out = append(out, stDim().Render("│"))
 		return out
 	}
 	for _, line := range hl {
 		line = ansi.Truncate(line, max(1, width-2), "…")
-		out = append(out, stDim.Render("│ ")+line)
+		out = append(out, stDim().Render("│ ")+line)
 	}
 	return out
 }
@@ -363,24 +363,24 @@ func renderMarkdownInline(parent ast.Node, source []byte) string {
 		case *ast.String:
 			out.Write(n.Value)
 		case *ast.CodeSpan:
-			out.WriteString(styleMarkdownText(renderMarkdownInline(n, source), stCode.Render))
+			out.WriteString(styleMarkdownText(renderMarkdownInline(n, source), stCode().Render))
 		case *ast.Emphasis:
-			style := stText.Italic(true)
+			style := stText().Italic(true)
 			if n.Level == 2 {
-				style = stText.Bold(true)
+				style = stText().Bold(true)
 			}
 			out.WriteString(styleMarkdownText(renderMarkdownInline(n, source), style.Render))
 		case *ast.Link:
 			label := renderMarkdownInline(n, source)
 			destination := string(n.Destination)
-			out.WriteString(styleMarkdownText(label, stText.Underline(true).Render))
+			out.WriteString(styleMarkdownText(label, stText().Underline(true).Render))
 			if destination != "" && destination != label {
-				out.WriteString(styleMarkdownText(" ("+destination+")", stDim.Render))
+				out.WriteString(styleMarkdownText(" ("+destination+")", stDim().Render))
 			}
 		case *ast.Image:
-			out.WriteString(styleMarkdownText("[image: "+renderMarkdownInline(n, source)+"]", stDim.Render))
+			out.WriteString(styleMarkdownText("[image: "+renderMarkdownInline(n, source)+"]", stDim().Render))
 		case *ast.AutoLink:
-			out.WriteString(styleMarkdownText(string(n.Label(source)), stText.Underline(true).Render))
+			out.WriteString(styleMarkdownText(string(n.Label(source)), stText().Underline(true).Render))
 		case *ast.RawHTML:
 			// Ignore tags in model output rather than sending terminal-like bytes.
 		default:

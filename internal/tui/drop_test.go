@@ -10,7 +10,7 @@ import (
 )
 
 func newTestModel() *model {
-	return newModel(agent.New(nullProvider{}), make(chan music.State, 1), "test-model")
+	return newModel(agent.New(nullProvider{}), make(chan music.State, 1), "test-model", 8192)
 }
 
 func TestDropOnBPMSpike(t *testing.T) {

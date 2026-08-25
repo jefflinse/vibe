@@ -24,7 +24,7 @@ func (nullProvider) Stream(_ context.Context, _ provider.Request) iter.Seq2[prov
 // each one — View() must never panic and must produce a non-empty screen.
 func TestRenderSmoke(t *testing.T) {
 	a := agent.New(nullProvider{})
-	m := newModel(a, make(chan music.State, 1), "test-model")
+	m := newModel(a, make(chan music.State, 1), "test-model", 8192)
 
 	step := func() {
 		t.Helper()

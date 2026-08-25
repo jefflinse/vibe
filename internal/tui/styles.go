@@ -7,57 +7,118 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/compat"
 )
 
-// Vaporwave-ish palette on a Dracula base; static colors adapt to the
-// terminal background. Dynamic beat-driven colors (blends, accent
-// cycling) use the dark-palette hexes directly — vibe assumes a dark
-// terminal, and they still read fine on light.
-var (
-	cPink   = compat.AdaptiveColor{Light: lipgloss.Color("#c93779"), Dark: lipgloss.Color("#ff79c6")}
-	cPurple = compat.AdaptiveColor{Light: lipgloss.Color("#7c46c4"), Dark: lipgloss.Color("#bd93f9")}
-	cCyan   = compat.AdaptiveColor{Light: lipgloss.Color("#0e8fa3"), Dark: lipgloss.Color("#8be9fd")}
-	cMint   = compat.AdaptiveColor{Light: lipgloss.Color("#2c9f4b"), Dark: lipgloss.Color("#50fa7b")}
-	cYellow = compat.AdaptiveColor{Light: lipgloss.Color("#a88f14"), Dark: lipgloss.Color("#f1fa8c")}
-	cOrange = compat.AdaptiveColor{Light: lipgloss.Color("#c96f27"), Dark: lipgloss.Color("#ffb86c")}
-	cText   = compat.AdaptiveColor{Light: lipgloss.Color("#33333d"), Dark: lipgloss.Color("#f2f2ef")}
-	cMuted  = compat.AdaptiveColor{Light: lipgloss.Color("#78788c"), Dark: lipgloss.Color("#6272a4")}
-	cUserBg = compat.AdaptiveColor{Light: lipgloss.Color("#f6e3ef"), Dark: lipgloss.Color("#3b2b45")}
-	cErr    = compat.AdaptiveColor{Light: lipgloss.Color("#c73030"), Dark: lipgloss.Color("#ff5555")}
-	cBorder = "#44475a"
-)
+// Themes are dark-first (vibe assumes a dark terminal) and swap at
+// runtime via /theme. All colors are plain hex strings so they can feed
+// both lipgloss styles and the beat-blend math.
+type theme struct {
+	name    string
+	pink    string
+	purple  string
+	cyan    string
+	mint    string
+	yellow  string
+	orange  string
+	text    string
+	muted   string
+	userBg  string
+	err     string
+	border  string
+	diffAdd string
+	diffDel string
+	accents []string
+}
 
-// accentHexes cycles per beat across the palette.
-var accentHexes = []string{"#ff79c6", "#bd93f9", "#8be9fd", "#50fa7b", "#f1fa8c", "#ffb86c"}
+var themeOrder = []string{"synthwave", "citypop", "nightdrive", "candy", "matrix"}
 
+var themes = map[string]theme{
+	"synthwave": {
+		name: "synthwave", pink: "#ff79c6", purple: "#bd93f9", cyan: "#8be9fd", mint: "#50fa7b",
+		yellow: "#f1fa8c", orange: "#ffb86c", text: "#f2f2ef", muted: "#6272a4", userBg: "#3b2b45",
+		err: "#ff5555", border: "#44475a", diffAdd: "#50fa7b", diffDel: "#ff5555",
+		accents: []string{"#ff79c6", "#bd93f9", "#8be9fd", "#50fa7b", "#f1fa8c", "#ffb86c"},
+	},
+	"citypop": {
+		name: "citypop", pink: "#ff9ecb", purple: "#c4a7ff", cyan: "#93e5ff", mint: "#8affc1",
+		yellow: "#ffe3a3", orange: "#ffb08a", text: "#f5f0ff", muted: "#8d84a8", userBg: "#46325a",
+		err: "#ff6b81", border: "#57497a", diffAdd: "#8affc1", diffDel: "#ff6b81",
+		accents: []string{"#ff9ecb", "#c4a7ff", "#93e5ff", "#8affc1", "#ffe3a3", "#ffb08a"},
+	},
+	"nightdrive": {
+		name: "nightdrive", pink: "#ff5555", purple: "#bd93f9", cyan: "#8be9fd", mint: "#50fa7b",
+		yellow: "#f1fa8c", orange: "#ffb86c", text: "#e8e8e8", muted: "#565975", userBg: "#2a2138",
+		err: "#ff4757", border: "#3a3d5c", diffAdd: "#50fa7b", diffDel: "#ff4757",
+		accents: []string{"#ff5555", "#bd93f9", "#8be9fd"},
+	},
+	"candy": {
+		name: "candy", pink: "#ff8fab", purple: "#cdb4ff", cyan: "#a0f0ed", mint: "#b8f28b",
+		yellow: "#ffe07d", orange: "#ffb07c", text: "#fff5f7", muted: "#a08ca8", userBg: "#52315f",
+		err: "#ff5d8f", border: "#7a5c8a", diffAdd: "#b8f28b", diffDel: "#ff5d8f",
+		accents: []string{"#ff8fab", "#cdb4ff", "#a0f0ed", "#b8f28b", "#ffe07d", "#ffb07c"},
+	},
+	"matrix": {
+		name: "matrix", pink: "#3fff9c", purple: "#7dffb0", cyan: "#2ee87a", mint: "#50fa7b",
+		yellow: "#b8ffd0", orange: "#7dffb0", text: "#c9ffd8", muted: "#3f7a58", userBg: "#123524",
+		err: "#ff5555", border: "#1f4d33", diffAdd: "#50fa7b", diffDel: "#ff8888",
+		accents: []string{"#50fa7b", "#3fff9c", "#7dffb0", "#2ee87a"},
+	},
+}
+
+var th = themes["synthwave"]
+
+func setTheme(name string) bool {
+	if t, ok := themes[name]; ok {
+		th = t
+		return true
+	}
+	return false
+}
+
+// Style constructors read the live theme, so a /theme switch
+// re-colors everything on the next render.
+
+func stText() lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(th.text)) }
+func stDim() lipgloss.Style  { return lipgloss.NewStyle().Foreground(lipgloss.Color(th.muted)) }
+func stErr() lipgloss.Style  { return lipgloss.NewStyle().Foreground(lipgloss.Color(th.err)) }
+
+func stYou() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.pink)).Bold(true)
+}
+func stTool() lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(th.cyan)) }
+func stHeading() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.purple))
+}
+func stCode() lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(th.cyan)) }
+func stAdd() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.diffAdd))
+}
+func stDel() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.diffDel))
+}
+
+func stUserBlock() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Background(lipgloss.Color(th.userBg)).
+		Foreground(lipgloss.Color(th.text)).
+		Border(lipgloss.Border{Left: "┃"}).
+		BorderForeground(lipgloss.Color(th.pink)).
+		Padding(0, 1)
+}
+
+func accentStyle(hex string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
+}
+
+// accentHex cycles across the theme's accent list, one step per beat.
 func accentHex(beat int) string {
-	n := len(accentHexes)
+	acc := th.accents
+	n := len(acc)
 	i := beat % n
 	if i < 0 {
 		i += n
 	}
-	return accentHexes[i]
-}
-
-var (
-	stText      = lipgloss.NewStyle().Foreground(cText)
-	stDim       = lipgloss.NewStyle().Foreground(cMuted)
-	stErr       = lipgloss.NewStyle().Foreground(cErr)
-	stYou       = lipgloss.NewStyle().Foreground(cPink).Bold(true)
-	stTool      = lipgloss.NewStyle().Foreground(cCyan)
-	stHeading   = lipgloss.NewStyle().Foreground(cPurple)
-	stCode      = lipgloss.NewStyle().Foreground(cCyan)
-	stUserBlock = lipgloss.NewStyle().
-			Background(cUserBg).
-			Foreground(cText).
-			Border(lipgloss.Border{Left: "┃"}).
-			BorderForeground(cPink).
-			Padding(0, 1)
-)
-
-func accentStyle(hex string) lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
+	return acc[i]
 }
 
 // blendHex linearly interpolates two #rrggbb colors.

@@ -25,6 +25,7 @@ const (
 type VibeContext struct {
 	Track   string
 	Artist  string
+	Genre   string
 	App     string
 	BPM     int
 	Playing bool
@@ -105,6 +106,7 @@ func (a *Agent) turn(ctx context.Context) {
 		var text strings.Builder
 		var calls []provider.ToolCall
 		var streamErr error
+		var usage *provider.Usage
 		for chunk, err := range a.prov.Stream(ctx, req) {
 			if err != nil {
 				streamErr = err
@@ -118,7 +120,12 @@ func (a *Agent) turn(ctx context.Context) {
 				if chunk.ToolCall != nil {
 					calls = append(calls, *chunk.ToolCall)
 				}
+			case provider.ChunkUsage:
+				usage = chunk.Usage
 			}
+		}
+		if usage != nil {
+			a.emit(ctx, Event{Kind: EvUsage, In: usage.InputTokens, Out: usage.OutputTokens})
 		}
 		if streamErr != nil {
 			if text.Len() > 0 {
@@ -138,8 +145,8 @@ func (a *Agent) turn(ctx context.Context) {
 		}
 		for _, call := range calls {
 			a.emit(ctx, Event{Kind: EvToolStart, ToolName: call.Name, Detail: summarizeArgs(call)})
-			result, err := dispatch(ctx, call)
-			a.emit(ctx, Event{Kind: EvToolEnd, ToolName: call.Name, Detail: summarizeResult(result), Failed: err != nil})
+			result, diff, err := dispatch(ctx, call)
+			a.emit(ctx, Event{Kind: EvToolEnd, ToolName: call.Name, Detail: summarizeResult(result), Diff: diff, Failed: err != nil})
 			if err != nil {
 				result = "ERROR: " + err.Error()
 			}

@@ -116,7 +116,7 @@ func (b *beatState) ambientEQ(now time.Time) string {
 		p := math.Mod(ph-float64(i)*0.13+1, 1)
 		bump := 0.35 + 0.3*math.Cos(2*math.Pi*p)
 		idx := int(clamp(bump*7.99, 0, 7))
-		sb.WriteString(stDim.Render(string(eqGlyphs[idx])))
+		sb.WriteString(stDim().Render(string(eqGlyphs[idx])))
 	}
 	return sb.String()
 }

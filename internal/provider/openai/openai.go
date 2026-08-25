@@ -34,8 +34,14 @@ func (c *Client) httpClient() *http.Client {
 	return &http.Client{}
 }
 
-// ListModels returns the model IDs the server offers, sorted.
-func (c *Client) ListModels(ctx context.Context) ([]string, error) {
+// ModelInfo describes one model the server offers.
+type ModelInfo struct {
+	ID            string
+	ContextWindow int // 0 = unknown
+}
+
+// ListModels returns the models the server offers, sorted by ID.
+func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/models", nil)
 	if err != nil {
 		return nil, err
@@ -54,19 +60,30 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	}
 	var out struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID               string `json:"id"`
+			MaxContextLength int    `json:"max_context_length"`
+			ContextLength    int    `json:"context_length"`
+			MaxTokens        int    `json:"max_tokens"` // some servers use this for window
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(out.Data))
+	ids := make([]ModelInfo, 0, len(out.Data))
 	for _, m := range out.Data {
-		if m.ID != "" {
-			ids = append(ids, m.ID)
+		if m.ID == "" {
+			continue
 		}
+		w := m.MaxContextLength
+		if w == 0 {
+			w = m.ContextLength
+		}
+		if w == 0 {
+			w = m.MaxTokens
+		}
+		ids = append(ids, ModelInfo{ID: m.ID, ContextWindow: w})
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool { return ids[i].ID < ids[j].ID })
 	return ids, nil
 }
 
@@ -170,6 +187,10 @@ type sseChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -202,6 +223,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) iter.Seq2[pro
 		}
 		calls := map[int]*partial{}
 		stop := ""
+		var usage *provider.Usage
 
 		flushCalls := func() bool {
 			idxs := make([]int, 0, len(calls))
@@ -245,6 +267,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) iter.Seq2[pro
 				yield(provider.Chunk{}, fmt.Errorf("openai: server error: %s", ck.Error.Message))
 				return
 			}
+			if ck.Usage != nil {
+				usage = &provider.Usage{InputTokens: ck.Usage.PromptTokens, OutputTokens: ck.Usage.CompletionTokens}
+			}
 			if len(ck.Choices) == 0 {
 				continue
 			}
@@ -278,6 +303,11 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) iter.Seq2[pro
 		}
 		if !flushCalls() {
 			return
+		}
+		if usage != nil {
+			if !yield(provider.Chunk{Kind: provider.ChunkUsage, Usage: usage}, nil) {
+				return
+			}
 		}
 		if stop == "" {
 			stop = "stop"
