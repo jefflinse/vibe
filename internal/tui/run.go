@@ -47,6 +47,13 @@ func Run() error {
 	}
 	client.Model = model
 
+	widthCap := defaultChatWidth
+	if v := os.Getenv("VIBE_WIDTH"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 20 {
+			widthCap = n
+		}
+	}
+
 	a := agent.New(client)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -55,7 +62,9 @@ func Run() error {
 	musicCh := make(chan music.State, 8)
 	go music.Poll(ctx, musicCh)
 
-	p := tea.NewProgram(newModel(a, musicCh, model, ctxWindow))
+	m := newModel(a, musicCh, model, ctxWindow)
+	m.widthCap = widthCap
+	p := tea.NewProgram(m)
 	_, err := p.Run()
 	cancel()
 	return err
