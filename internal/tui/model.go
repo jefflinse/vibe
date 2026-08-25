@@ -171,6 +171,16 @@ func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "enter":
 		return m, m.submit()
+	case "esc":
+		// esc while busy stops the turn (non-blocking; safe from Update).
+		// idle esc falls through to the composer so it never wipes text.
+		if m.busy {
+			m.agent.RequestInterrupt()
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.composer, cmd = m.composer.Update(msg)
+		return m, cmd
 	case "pgup":
 		m.scrollBy(-m.viewportHeight())
 	case "pgdown":
@@ -281,6 +291,16 @@ func (m *model) applyAgentEvent(e agent.Event) {
 		m.batt.update(e.In+e.Out, &m.toasts)
 	case agent.EvIdle:
 		m.finalizeAgentBlock()
+		m.busy = false
+	case agent.EvInterrupted:
+		m.finalizeAgentBlock()
+		for _, b := range m.blocks {
+			if b.kind == blkTool && b.running {
+				b.running = false
+				b.result = "interrupted — never finished"
+			}
+		}
+		m.blocks = append(m.blocks, &block{kind: blkInfo, text: "vibes stopped ✦ session's still good — the queue keeps rolling", accent: m.beat.beat})
 		m.busy = false
 	case agent.EvError:
 		m.finalizeAgentBlock()

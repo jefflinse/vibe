@@ -9,6 +9,7 @@ const (
 	EvToolStart
 	EvToolEnd
 	EvIdle
+	EvInterrupted
 	EvError
 	EvUsage
 )

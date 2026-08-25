@@ -182,7 +182,11 @@ func (m *model) statusView(w int) string {
 	default:
 		state = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Render("✦ chill")
 	}
-	hints := stDim().Render("enter send · shift+enter newline · /clear · pgup/pgdn scroll")
+	hintParts := []string{"enter send", "shift+enter newline", "/clear", "pgup/pgdn scroll"}
+	if m.busy {
+		hintParts = append([]string{"esc interrupt"}, hintParts...)
+	}
+	hints := stDim().Render(strings.Join(hintParts, " · "))
 	right := stDim().Render("ctrl+c exit")
 	if line := joinSpaced(w, []string{state, hints}, right); line != "" {
 		return line
