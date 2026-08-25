@@ -1,5 +1,3 @@
-/vibe
-venv/
-node_modules/
-/test-this-shit/
-/test2/
+# Go binaries
+vibe
+vibe.exe
