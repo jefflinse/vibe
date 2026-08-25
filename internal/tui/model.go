@@ -1,0 +1,350 @@
+package tui
+
+import (
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/compat"
+
+	"github.com/jefflinse/vibe/internal/agent"
+	"github.com/jefflinse/vibe/internal/music"
+)
+
+type agentEventMsg agent.Event
+type musicMsg music.State
+
+// The event-bus cmds: each blocks on its channel inside a tea.Cmd
+// goroutine and is re-issued by Update after every delivery. Channels
+// are never closed; context cancellation is the sole shutdown signal.
+func waitAgentEvent(ch <-chan agent.Event) tea.Cmd {
+	return func() tea.Msg {
+		e, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return agentEventMsg(e)
+	}
+}
+
+func waitMusicEvent(ch <-chan music.State) tea.Cmd {
+	return func() tea.Msg {
+		s, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return musicMsg(s)
+	}
+}
+
+const maxComposerLines = 10000
+
+type toast struct {
+	text  string
+	style lipgloss.Style
+	at    time.Time
+}
+
+type model struct {
+	agent     *agent.Agent
+	musicCh   <-chan music.State
+	modelName string
+
+	width, height int
+	composer      textarea.Model
+
+	blocks   []*block
+	scroll   int
+	follow   bool
+	linesLen int // updated during View; scroll clamp math reads it
+
+	busy  bool
+	beat  beatState
+	music music.State
+	now   time.Time
+
+	toasts []toast
+}
+
+func newModel(a *agent.Agent, musicCh <-chan music.State, modelName string) *model {
+	ti := textarea.New()
+	ti.Placeholder = "drop those vibes... ✦"
+	ti.ShowLineNumbers = false
+	ti.CharLimit = 0
+	ti.DynamicHeight = true
+	ti.MinHeight = 1
+	ti.MaxHeight = 5
+	ti.MaxContentHeight = int(^uint(0) >> 1)
+	ti.SetHeight(1)
+	ti.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "✎ "
+		}
+		return "  "
+	})
+	// Enter sends (intercepted in onKey before the composer sees it);
+	// Shift+Enter is the only way to insert a newline.
+	ti.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter"))
+	ti.KeyMap.Paste = key.NewBinding()
+	plain := lipgloss.NewStyle()
+	styles := ti.Styles()
+	styles.Focused.Base = plain
+	styles.Focused.CursorLine = plain
+	styles.Focused.Text = plain
+	styles.Focused.Placeholder = plain.Foreground(cMuted)
+	styles.Focused.EndOfBuffer = plain
+	styles.Blurred = styles.Focused
+	ti.SetStyles(styles)
+	ti.Focus()
+
+	m := &model{
+		agent:     a,
+		musicCh:   musicCh,
+		modelName: modelName,
+		composer:  ti,
+		width:     80,
+		height:    24,
+		follow:    true,
+		beat:      newBeatState(),
+	}
+	m.blocks = append(m.blocks, &block{kind: blkWelcome, accent: 0})
+	return m
+}
+
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(waitAgentEvent(m.agent.Events), waitMusicEvent(m.musicCh), animTick())
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.resizeComposer()
+		m.clampScroll()
+
+	case tea.KeyPressMsg:
+		return m.onKey(msg)
+
+	case tea.MouseWheelMsg:
+		delta := 3
+		if msg.Button == tea.MouseWheelUp {
+			delta = -3
+		}
+		m.scrollBy(delta)
+
+	case tea.PasteMsg:
+		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
+		msg.Content = strings.ReplaceAll(msg.Content, "\r", "\n")
+		if strings.Count(m.composer.Value(), "\n")+strings.Count(msg.Content, "\n")+1 > maxComposerLines {
+			m.toast("that paste is a LOT — even for me", cErr)
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.composer, cmd = m.composer.Update(msg)
+		return m, cmd
+
+	case agentEventMsg:
+		m.applyAgentEvent(agent.Event(msg))
+		return m, waitAgentEvent(m.agent.Events)
+
+	case musicMsg:
+		m.applyMusic(music.State(msg))
+		return m, waitMusicEvent(m.musicCh)
+
+	case animMsg:
+		m.now = time.Time(msg)
+		m.beat.advance(m.now)
+		m.expireToasts()
+		return m, animTick()
+	}
+	return m, nil
+}
+
+func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		return m, m.submit()
+	case "pgup":
+		m.scrollBy(-m.viewportHeight())
+	case "pgdown":
+		m.scrollBy(m.viewportHeight())
+	default:
+		var cmd tea.Cmd
+		m.composer, cmd = m.composer.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+// submit routes the composer's contents: /clear resets the session,
+// anything else becomes a user block and a prompt to the agent (sent
+// from inside the returned tea.Cmd, never from Update).
+func (m *model) submit() tea.Cmd {
+	text := strings.TrimSpace(m.composer.Value())
+	m.composer.Reset()
+	if text == "" {
+		return nil
+	}
+	if text == "/clear" {
+		m.blocks = nil
+		m.blocks = append(m.blocks,
+			&block{kind: blkWelcome, accent: m.beat.beat},
+			&block{kind: blkInfo, text: "fresh session, fresh vibes ✦"},
+		)
+		m.scroll = 0
+		m.follow = true
+		if m.busy {
+			m.toast("clearing lands after this vibe finishes", cMint)
+		}
+		return func() tea.Msg {
+			m.agent.Controls <- agent.CtrlClear
+			return nil
+		}
+	}
+	m.blocks = append(m.blocks, &block{kind: blkUser, text: text, accent: m.beat.beat})
+	if m.busy {
+		m.toast("queued ✦ it'll catch the next wave", cMint)
+	}
+	return func() tea.Msg {
+		m.agent.Prompts <- text
+		return nil
+	}
+}
+
+func (m *model) applyAgentEvent(e agent.Event) {
+	switch e.Kind {
+	case agent.EvBusy:
+		m.busy = true
+	case agent.EvAgentText:
+		var b *block
+		if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == blkAgent && !m.blocks[n-1].done {
+			b = m.blocks[n-1]
+		} else {
+			b = &block{kind: blkAgent, accent: m.beat.beat}
+			m.blocks = append(m.blocks, b)
+		}
+		b.text += e.Text
+	case agent.EvToolStart:
+		m.finalizeAgentBlock()
+		m.blocks = append(m.blocks, &block{
+			kind: blkTool, toolName: e.ToolName, detail: e.Detail,
+			running: true, accent: m.beat.beat, vibeSeed: vibeSeed(e.ToolName, e.Detail),
+		})
+	case agent.EvToolEnd:
+		for i := len(m.blocks) - 1; i >= 0; i-- {
+			if b := m.blocks[i]; b.kind == blkTool && b.running {
+				b.running = false
+				b.failed = e.Failed
+				b.result = e.Detail
+				break
+			}
+		}
+	case agent.EvIdle:
+		m.finalizeAgentBlock()
+		m.busy = false
+	case agent.EvError:
+		m.finalizeAgentBlock()
+		m.blocks = append(m.blocks, &block{kind: blkError, text: e.Message, accent: m.beat.beat})
+		m.busy = false
+		m.toast(e.Message, cErr)
+	}
+	m.clampScroll()
+}
+
+func (m *model) finalizeAgentBlock() {
+	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == blkAgent {
+		m.blocks[n-1].done = true
+	}
+}
+
+func (m *model) applyMusic(s music.State) {
+	prev := m.music
+	m.music = s
+	bpm := 60.0
+	if s.Playing && s.BPM > 0 {
+		bpm = float64(s.BPM)
+	}
+	m.beat.setBPM(bpm)
+	m.agent.SetVibeContext(agent.VibeContext{
+		Track:   s.Track,
+		Artist:  s.Artist,
+		App:     s.App,
+		BPM:     s.BPM,
+		Playing: s.Playing,
+	})
+	if s.Playing && s.Track != "" && (s.Track != prev.Track || s.App != prev.App) {
+		m.toast("now playing — "+s.Track, cPink)
+	}
+}
+
+func (m *model) toast(text string, color compat.AdaptiveColor) {
+	m.toasts = append(m.toasts, toast{text: text, style: lipgloss.NewStyle().Foreground(color), at: time.Now()})
+	if len(m.toasts) > 3 {
+		m.toasts = m.toasts[1:]
+	}
+}
+
+func (m *model) expireToasts() {
+	kept := m.toasts[:0]
+	for _, t := range m.toasts {
+		if time.Since(t.at) < 3500*time.Millisecond {
+			kept = append(kept, t)
+		}
+	}
+	m.toasts = kept
+}
+
+func (m *model) chatWidth() int {
+	return max(20, min(m.width, 100))
+}
+
+func (m *model) viewportHeight() int {
+	fixed := 2 /*title+nowplaying*/ + m.composerHeight() + 1 /*status*/
+	if len(m.toasts) > 0 {
+		fixed++
+	}
+	return max(1, m.height-fixed)
+}
+
+func (m *model) composerHeight() int {
+	rows := m.composer.Height()
+	if rows < 1 {
+		rows = 1
+	}
+	if rows > 5 {
+		rows = 5
+	}
+	return rows + 2 // rounded border
+}
+
+func (m *model) maxScroll() int {
+	return max(0, m.linesLen-m.viewportHeight())
+}
+
+func (m *model) clampScroll() {
+	if m.follow {
+		m.scroll = m.maxScroll()
+		return
+	}
+	m.scroll = min(max(0, m.scroll), m.maxScroll())
+}
+
+func (m *model) scrollBy(delta int) {
+	if delta < 0 {
+		m.follow = false
+	}
+	m.scroll = max(0, m.scroll+delta)
+	if m.scroll >= m.maxScroll() {
+		m.scroll = m.maxScroll()
+		m.follow = true
+	}
+}
+
+func (m *model) resizeComposer() {
+	m.composer.SetWidth(max(10, m.chatWidth()-4))
+}

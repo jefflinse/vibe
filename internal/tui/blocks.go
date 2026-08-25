@@ -1,0 +1,162 @@
+package tui
+
+import (
+	"strings"
+
+	"charm.land/lipgloss/v2"
+)
+
+type blockKind int
+
+const (
+	blkWelcome blockKind = iota
+	blkUser
+	blkAgent
+	blkTool
+	blkError
+	blkInfo
+)
+
+// block is one chat transcript unit. Finished blocks are immutable and
+// render-cached by width; live blocks (streaming agent text, running
+// tools) re-render every frame because they depend on beat state.
+type block struct {
+	kind     blockKind
+	text     string
+	toolName string
+	detail   string // tool: args summary
+	result   string // tool: result preview
+	running  bool
+	failed   bool
+	done     bool // agent block finished streaming → markdown render
+	accent   int  // beat index at creation, for the byline color
+	vibeSeed int  // tool: deterministic phrase pick
+	cachedW  int
+	cached   []string
+}
+
+func (b *block) live(m *model) bool {
+	if b.kind == blkAgent && !b.done {
+		return true
+	}
+	return b.running
+}
+
+func (b *block) render(m *model, width int) []string {
+	if !b.live(m) && b.cachedW == width && b.cached != nil {
+		return b.cached
+	}
+	lines := b.renderLines(m, width)
+	if !b.live(m) {
+		b.cachedW, b.cached = width, lines
+	}
+	return lines
+}
+
+func (b *block) renderLines(m *model, width int) []string {
+	switch b.kind {
+	case blkWelcome:
+		head := accentStyle(b.accent).Bold(true).Render("✦ welcome to vibe ✦")
+		body := wrapText(stText.Render("the music's playing and the terminal's glowing — what are we building today?"), width)
+		out := []string{head, ""}
+		out = append(out, body...)
+		return append(out, "")
+
+	case blkUser:
+		byline := stYou.Render("you")
+		body := stUserBlock.Width(max(1, width-1)).Render(sanitize(b.text))
+		out := []string{byline}
+		out = append(out, strings.Split(body, "\n")...)
+		return append(out, "")
+
+	case blkAgent:
+		byline := lipgloss.NewStyle().Foreground(lipgloss.Color(accentHex(b.accent))).Bold(true).Render("vibe ✦")
+		out := []string{byline}
+		inner := max(1, width-4)
+		if !b.done {
+			lines := wrapText(sanitize(b.text), inner)
+			if len(lines) == 0 {
+				lines = []string{""}
+			}
+			for i, l := range lines {
+				styled := stText.Render(l)
+				if i == len(lines)-1 {
+					styled += accentStyle(m.beat.beat).Render(" ▌")
+				}
+				out = append(out, "  "+styled)
+			}
+		} else {
+			for _, l := range renderMarkdownLines(b.text, inner) {
+				out = append(out, "  "+l)
+			}
+		}
+		return append(out, "")
+
+	case blkTool:
+		// While running, the phrase rotates through its pool every few
+		// spinner frames; finished calls settle on their seeded pick.
+		spin := 0
+		var status string
+		switch {
+		case b.running:
+			status = accentStyle(m.beat.beat).Render(m.beat.spinner())
+			spin = max(0, m.beat.frame/8)
+		case b.failed:
+			status = stErr.Render("✗")
+		default:
+			status = lipgloss.NewStyle().Foreground(cMint).Render("✓")
+		}
+		phraseStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(accentHex(b.accent))).Italic(true)
+		line := status + " " + phraseStyle.Render(toolVibe(b.toolName, b.vibeSeed, spin))
+		line += " " + stDim.Render("· "+b.toolName)
+		if b.detail != "" {
+			detailW := width - lipgloss.Width(line) - 2
+			if detailW > 4 {
+				line += " " + stDim.Render(truncateText(sanitize(b.detail), detailW))
+			}
+		}
+		out := []string{truncateText(line, width)}
+		if !b.running && b.result != "" {
+			maxLines := 2
+			style := stDim
+			if b.failed {
+				maxLines = 8
+				style = stErr
+			}
+			lines := wrapText(sanitize(b.result), max(1, width-4))
+			if len(lines) > maxLines {
+				lines = lines[:maxLines]
+				lines = append(lines, "…")
+			}
+			for _, l := range lines {
+				out = append(out, "  "+style.Render(truncateText(l, max(1, width-2))))
+			}
+		}
+		return append(out, "")
+
+	case blkError:
+		out := []string{stErr.Bold(true).Render("✗ oops — all good though")}
+		out = append(out, wrapText(stErr.Render(sanitize(b.text)), max(1, width))...)
+		return append(out, "")
+
+	case blkInfo:
+		out := wrapText(stDim.Italic(true).Render(sanitize(b.text)), max(1, width))
+		return append(out, "")
+	}
+	return nil
+}
+
+// joinSpaced lays out parts left-aligned except the last, which is
+// right-aligned; returns "" if everything doesn't fit.
+func joinSpaced(w int, leftParts []string, right string) string {
+	leftWidth := 0
+	for _, p := range leftParts {
+		leftWidth += lipgloss.Width(p)
+	}
+	rightWidth := lipgloss.Width(right)
+	gap := w - leftWidth - rightWidth
+	if gap < 1 {
+		return ""
+	}
+	return strings.Join(leftParts, " ") + strings.Repeat(" ", gap) + right
+}
