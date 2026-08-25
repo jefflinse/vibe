@@ -86,10 +86,20 @@ func (b *beatState) spinner() string {
 // eq renders 8 bars whose bumps roll through the beat phase; bar colors
 // walk the accent cycle, so the whole strip rainbow-shifts per beat.
 func (b *beatState) eq(now time.Time, amp float64) string {
+	return b.eqN(now, 8, amp, 0.13)
+}
+
+// eqDrop is the drop-flourish overload: more bars, hotter amplitude,
+// faster roll.
+func (b *beatState) eqDrop(now time.Time) string {
+	return b.eqN(now, 12, 1.25, 0.19)
+}
+
+func (b *beatState) eqN(now time.Time, bars int, amp, step float64) string {
 	var sb strings.Builder
 	ph0 := b.phase(now)
-	for i := range 8 {
-		ph := math.Mod(ph0-float64(i)*0.13+1, 1)
+	for i := range bars {
+		ph := math.Mod(ph0-float64(i)*step+1, 1)
 		bump := math.Pow(0.5+0.5*math.Cos(2*math.Pi*ph), 1.8)
 		idx := int(clamp(bump*amp*7.99, 0, 7))
 		col := accentHex(b.beat - i)

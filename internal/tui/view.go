@@ -64,17 +64,26 @@ func (m *model) chatLines(w int) []string {
 }
 
 func (m *model) titleView(w int) string {
-	title := accentStyle(m.beat.beat).Bold(true).Render("✦ vibe ✦")
-	tag := stDim.Render("~ " + taglines[(m.beat.beat/8)%len(taglines)] + " ~")
-	name := m.modelName
-	if name == "" {
-		name = "no model · set VIBE_MODEL"
+	title := accentStyle(m.liveAccent()).Bold(true).Render("✦ vibe ✦")
+	if m.dropping() {
+		tag := stErr.Render("~ " + dropTaglines[(m.beat.frame/2)%len(dropTaglines)] + " ~")
+		if line := joinSpaced(w, []string{title, tag}, m.modelNameLabel()); line != "" {
+			return line
+		}
+		return truncateText(title+"  "+tag, w)
 	}
-	right := stDim.Render(name)
-	if line := joinSpaced(w, []string{title, tag}, right); line != "" {
+	tag := stDim.Render("~ " + taglines[(m.beat.beat/8)%len(taglines)] + " ~")
+	if line := joinSpaced(w, []string{title, tag}, m.modelNameLabel()); line != "" {
 		return line
 	}
-	return truncateText(title+"  "+right, w)
+	return truncateText(title+"  "+m.modelNameLabel(), w)
+}
+
+func (m *model) modelNameLabel() string {
+	if m.modelName == "" {
+		return stDim.Render("no model · set VIBE_MODEL")
+	}
+	return stDim.Render(m.modelName)
 }
 
 func (m *model) nowPlayingView(w int) string {
@@ -87,9 +96,12 @@ func (m *model) nowPlayingView(w int) string {
 		}
 		return truncateText(left+"  "+right, w)
 	}
-	left := accentStyle(m.beat.beat).Render("♪") + " " +
+	left := accentStyle(m.liveAccent()).Render("♪") + " " +
 		stText.Render(truncateText(sanitize(m.music.Track+" — "+m.music.Artist), max(10, w-20)))
 	eq := m.beat.eq(m.now, 1)
+	if m.dropping() {
+		eq = m.beat.eqDrop(m.now)
+	}
 	right := stDim.Render(fmt.Sprintf("%dbpm", m.music.BPM))
 	if line := joinSpaced(w, []string{left, eq}, right); line != "" {
 		return line
@@ -98,13 +110,18 @@ func (m *model) nowPlayingView(w int) string {
 }
 
 // composerView is the input box: rounded border whose color breathes
-// with the beat (dim between beats, accent-hot on each pulse).
+// with the beat (dim between beats, accent-hot on each pulse). During
+// a drop it goes double-bordered and strobes at frame rate.
 func (m *model) composerView(w int) string {
-	pulse := m.beat.pulse(m.now)
-	col := lipgloss.Color(blendHex(cBorder, accentHex(m.beat.beat), 0.2+0.7*pulse))
+	border := lipgloss.RoundedBorder()
+	color := blendHex(cBorder, accentHex(m.beat.beat), 0.2+0.7*m.beat.pulse(m.now))
+	if m.dropping() {
+		border = lipgloss.DoubleBorder()
+		color = m.liveAccent()
+	}
 	style := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(col).
+		Border(border).
+		BorderForeground(lipgloss.Color(color)).
 		Padding(0, 1).
 		Width(w - 2)
 	return style.Render(m.composer.View())
@@ -112,9 +129,14 @@ func (m *model) composerView(w int) string {
 
 func (m *model) statusView(w int) string {
 	var state string
-	if m.busy {
-		state = accentStyle(m.beat.beat).Render(m.beat.spinner() + " vibing…")
-	} else {
+	switch {
+	case m.busy && m.dropping():
+		state = accentStyle(m.liveAccent()).Render(m.beat.spinner()+" vibing…") + " " + stErr.Render("🔥")
+	case m.busy:
+		state = accentStyle(m.liveAccent()).Render(m.beat.spinner() + " vibing…")
+	case m.dropping():
+		state = stErr.Bold(true).Render("🔥 LIT")
+	default:
 		state = lipgloss.NewStyle().Foreground(cMint).Render("✦ chill")
 	}
 	hints := stDim.Render("enter send · shift+enter newline · /clear · pgup/pgdn scroll")

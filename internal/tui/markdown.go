@@ -319,18 +319,23 @@ func alignMarkdownTableCell(cell string, width int, alignment extast.Alignment) 
 }
 
 func renderMarkdownCode(lines *text.Segments, language string, source []byte, width int) []string {
+	var raw strings.Builder
+	for i := 0; i < lines.Len(); i++ {
+		segment := lines.At(i)
+		raw.WriteString(string(segment.Value(source)))
+	}
+	hl := highlightCode(raw.String(), language)
 	var out []string
 	if language != "" {
 		out = append(out, stDim.Render(language))
 	}
-	for i := 0; i < lines.Len(); i++ {
-		segment := lines.At(i)
-		line := strings.TrimRight(string(segment.Value(source)), "\r\n")
-		line = ansi.Truncate(line, max(1, width-2), "…")
-		out = append(out, stDim.Render("│ ")+stCode.Render(line))
-	}
-	if lines.Len() == 0 {
+	if len(hl) == 0 {
 		out = append(out, stDim.Render("│"))
+		return out
+	}
+	for _, line := range hl {
+		line = ansi.Truncate(line, max(1, width-2), "…")
+		out = append(out, stDim.Render("│ ")+line)
 	}
 	return out
 }

@@ -56,7 +56,7 @@ func (b *block) render(m *model, width int) []string {
 func (b *block) renderLines(m *model, width int) []string {
 	switch b.kind {
 	case blkWelcome:
-		head := accentStyle(b.accent).Bold(true).Render("✦ welcome to vibe ✦")
+		head := accentStyle(accentHex(b.accent)).Bold(true).Render("✦ welcome to vibe ✦")
 		body := wrapText(stText.Render("the music's playing and the terminal's glowing — what are we building today?"), width)
 		out := []string{head, ""}
 		out = append(out, body...)
@@ -81,7 +81,7 @@ func (b *block) renderLines(m *model, width int) []string {
 			for i, l := range lines {
 				styled := stText.Render(l)
 				if i == len(lines)-1 {
-					styled += accentStyle(m.beat.beat).Render(" ▌")
+					styled += accentStyle(m.liveAccent()).Render(" ▌")
 				}
 				out = append(out, "  "+styled)
 			}
@@ -99,7 +99,7 @@ func (b *block) renderLines(m *model, width int) []string {
 		var status string
 		switch {
 		case b.running:
-			status = accentStyle(m.beat.beat).Render(m.beat.spinner())
+			status = accentStyle(m.liveAccent()).Render(m.beat.spinner())
 			spin = max(0, m.beat.frame/8)
 		case b.failed:
 			status = stErr.Render("✗")

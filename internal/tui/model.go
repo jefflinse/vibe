@@ -61,10 +61,11 @@ type model struct {
 	follow   bool
 	linesLen int // updated during View; scroll clamp math reads it
 
-	busy  bool
-	beat  beatState
-	music music.State
-	now   time.Time
+	busy      bool
+	beat      beatState
+	music     music.State
+	now       time.Time
+	dropUntil time.Time
 
 	toasts []toast
 }
@@ -277,9 +278,26 @@ func (m *model) applyMusic(s music.State) {
 		BPM:     s.BPM,
 		Playing: s.Playing,
 	})
-	if s.Playing && s.Track != "" && (s.Track != prev.Track || s.App != prev.App) {
+	if drop, msg := detectDrop(prev, s); drop {
+		m.dropUntil = time.Now().Add(dropDuration)
+		m.toast(msg, cOrange)
+	} else if s.Playing && s.Track != "" && (s.Track != prev.Track || s.App != prev.App) {
 		m.toast("now playing — "+s.Track, cPink)
 	}
+}
+
+// dropping reports whether the drop flourish window is active.
+func (m *model) dropping() bool {
+	return m.dropUntil.After(m.now)
+}
+
+// liveAccent is the current accent color: beat-cycled normally,
+// frame-strobed during a drop.
+func (m *model) liveAccent() string {
+	if m.dropping() {
+		return accentHex(m.beat.frame)
+	}
+	return accentHex(m.beat.beat)
 }
 
 func (m *model) toast(text string, color compat.AdaptiveColor) {

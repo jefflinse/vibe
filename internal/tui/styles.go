@@ -28,9 +28,6 @@ var (
 	cBorder = "#44475a"
 )
 
-var _ = cYellow // reserved for future flair
-var _ = cOrange
-
 // accentHexes cycles per beat across the palette.
 var accentHexes = []string{"#ff79c6", "#bd93f9", "#8be9fd", "#50fa7b", "#f1fa8c", "#ffb86c"}
 
@@ -59,8 +56,8 @@ var (
 			Padding(0, 1)
 )
 
-func accentStyle(beat int) lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(accentHex(beat)))
+func accentStyle(hex string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
 }
 
 // blendHex linearly interpolates two #rrggbb colors.
