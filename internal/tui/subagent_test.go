@@ -2,6 +2,9 @@ package tui
 
 import (
 	"regexp"
+
+	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 	"strings"
 	"testing"
 	"time"
@@ -106,8 +109,48 @@ func TestInterruptedSubagentBlockSettles(t *testing.T) {
 	}
 }
 
-// TestSubagentBlocksKeptApart: two workers, same role, one transcript —
-// matching is by id, never by role.
+// TestSubagentBoxGeometry reproduces the field report: wandering
+// borders and over-wide lines soft-wrap and shove the input box off
+// the screen. Every rendered line must fit the terminal width and the
+// box's right borders must align.
+func TestSubagentBoxGeometry(t *testing.T) {
+	m := newSubTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	long := strings.Repeat("word ", 40) + "\n\nshort line\n\n```go\nfunc main() { fmt.Println(" + `"` + strings.Repeat("x", 70) + `"` + ") }\n```"
+	m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentSpawn, SubID: "s1", Role: "docs"})
+	m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentText, SubID: "s1", Text: long})
+	m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentTool, SubID: "s1", ToolName: "write_file", Detail: "README.md", Running: true})
+
+	for _, phase := range []string{"live", "settled"} {
+		if phase == "settled" {
+			m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentTool, SubID: "s1", ToolName: "write_file", Running: false})
+			m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentDone, SubID: "s1"})
+		}
+		v := m.View()
+		for i, line := range strings.Split(v.Content, "\n") {
+			if w := lipgloss.Width(line); w > m.width {
+				t.Fatalf("%s: line %d is %d cols wide (term %d):\n%q", phase, i, w, m.width, line)
+			}
+		}
+		if n := len(strings.Split(v.Content, "\n")); n != m.height {
+			t.Fatalf("%s: View is %d lines, want exactly %d — the input box slid off", phase, n, m.height)
+		}
+
+		b := findSubBlock(t, m, "s1")
+		var boxCols []int
+		for _, line := range strings.Split(plain(strings.Join(b.renderLines(m, 80), "\n")), "\n") {
+			if strings.HasSuffix(line, "┃") {
+				boxCols = append(boxCols, lipgloss.Width(line))
+			}
+		}
+		for _, c := range boxCols[1:] {
+			if c != boxCols[0] {
+				t.Fatalf("%s: box rows are %d cols wide, not uniform %d:\n%s", phase, c, boxCols[0], plain(strings.Join(b.renderLines(m, 80), "\n")))
+			}
+		}
+	}
+}
+
 func TestSubagentBlocksKeptApart(t *testing.T) {
 	m := newSubTestModel(t)
 	m.applyAgentEvent(agent.Event{Kind: agent.EvSubagentSpawn, SubID: "s1", Role: "docs"})

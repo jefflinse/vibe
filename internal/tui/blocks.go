@@ -168,9 +168,10 @@ func (b *block) renderLines(m *model, width int) []string {
 		return append(out, "")
 
 	case blkSubagent:
-		// The worker's box: pulsing border while it works, settled
-		// border (markdown-rendered) when it's done.
-		border := lipgloss.Border{Left: "┃", Right: "┃"}
+		// The worker's box: hand-composed side borders on one common
+		// width — lipgloss box borders on two-sided structs render
+		// phantom blank top/bottom rows, and per-line renders wander.
+		inner := max(1, width-6)
 		bylineStyle := accentStyle(accentHex(b.accent)).Bold(true)
 		var byline string
 		switch {
@@ -182,37 +183,49 @@ func (b *block) renderLines(m *model, width int) []string {
 			byline = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Bold(true).Render("✓ vibe " + b.role)
 		}
 		out := []string{byline}
-		inner := max(1, width-6)
+
+		borderColor := accentHex(b.accent)
 		if b.running {
-			pulse := 0.3 + 0.7*m.beat.pulse(m.now)
-			body := stSubagentText().Border(border).
-				BorderForeground(lipgloss.Color(blendHex(th.border, accentHex(b.accent), pulse))).
-				Padding(0, 1)
+			borderColor = blendHex(th.border, accentHex(b.accent), 0.3+0.7*m.beat.pulse(m.now))
+		}
+		side := lipgloss.NewStyle().Foreground(lipgloss.Color(borderColor)).Render("┃")
+		row := func(content string, cursor bool) string {
+			if cursor {
+				content += " ▌"
+			}
+			if pad := inner - lipgloss.Width(content); pad > 0 {
+				content += strings.Repeat(" ", pad)
+			}
+			return side + " " + content + " " + side
+		}
+
+		if b.running {
+			// Tail window: show the worker's last few lines, not its
+			// whole stream — the transcript stays readable.
+			const liveRows = 6
+			var lines []string
 			if b.text != "" {
-				lines := wrapText(sanitize(b.text), inner)
-				for i, l := range lines {
-					if i == len(lines)-1 {
-						l += " ▌"
-					}
-					out = append(out, body.Render(l))
-				}
+				lines = wrapText(sanitize(b.text), inner-2)
 			}
 			if b.toolLine != "" {
-				out = append(out, body.Render(stDim().Italic(true).Render(sanitize(b.toolLine))))
+				lines = append(lines, stDim().Italic(true).Render(truncateText(sanitize(b.toolLine), inner-2)))
 			}
-			if b.text == "" && b.toolLine == "" {
-				out = append(out, body.Render(stDim().Italic(true).Render("working it…")))
+			if len(lines) == 0 {
+				lines = []string{stDim().Italic(true).Render("working it…")}
+			}
+			if len(lines) > liveRows {
+				lines = append([]string{stDim().Render("…")}, lines[len(lines)-liveRows:]...)
+			}
+			for i, l := range lines {
+				out = append(out, row(l, i == len(lines)-1 && b.text != ""))
 			}
 		} else {
 			if b.failed && b.errorText != "" {
 				out = append(out, wrapText(stErr().Render(sanitize(b.errorText)), max(1, width-2))...)
 			}
 			if b.text != "" {
-				body := stSubagentText().Border(border).
-					BorderForeground(lipgloss.Color(accentHex(b.accent))).
-					Padding(0, 1)
 				for _, l := range renderMarkdownLines(b.text, inner) {
-					out = append(out, body.Render(l))
+					out = append(out, row(truncateText(l, inner), false))
 				}
 			}
 		}
@@ -224,7 +237,7 @@ func (b *block) renderLines(m *model, width int) []string {
 // joinSpaced lays out parts left-aligned except the last, which is
 // right-aligned; returns "" if everything doesn't fit.
 func joinSpaced(w int, leftParts []string, right string) string {
-	leftWidth := 0
+	leftWidth := len(leftParts) - 1 // the join spaces
 	for _, p := range leftParts {
 		leftWidth += lipgloss.Width(p)
 	}
