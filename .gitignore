@@ -1,3 +1,10 @@
 # Go binaries
-vibe
+/vibe
 vibe.exe
+
+# local playgrounds — artifacts earn their way into history or they don't get in
+node_modules/
+venv/
+/test-this-shit/
+/test2/
+/todo-app/

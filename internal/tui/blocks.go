@@ -15,6 +15,7 @@ const (
 	blkTool
 	blkError
 	blkInfo
+	blkSubagent
 )
 
 // block is one chat transcript unit. Finished blocks are immutable and
@@ -34,6 +35,11 @@ type block struct {
 	vibeSeed int  // tool: deterministic phrase pick
 	cachedW  int
 	cached   []string
+
+	subID     string // subagent: session-unique worker id
+	role      string // subagent: display role
+	toolLine  string // subagent: current worker tool, while running
+	errorText string // subagent: failure message
 }
 
 func (b *block) live(m *model) bool {
@@ -159,6 +165,57 @@ func (b *block) renderLines(m *model, width int) []string {
 
 	case blkInfo:
 		out := wrapText(stDim().Italic(true).Render(sanitize(b.text)), max(1, width))
+		return append(out, "")
+
+	case blkSubagent:
+		// The worker's box: pulsing border while it works, settled
+		// border (markdown-rendered) when it's done.
+		border := lipgloss.Border{Left: "┃", Right: "┃"}
+		bylineStyle := accentStyle(accentHex(b.accent)).Bold(true)
+		var byline string
+		switch {
+		case b.running:
+			byline = m.beat.spinner() + " " + bylineStyle.Render("vibe "+b.role+" ✦")
+		case b.failed:
+			byline = stErr().Render("✗ vibe " + b.role + " hit a snag")
+		default:
+			byline = lipgloss.NewStyle().Foreground(lipgloss.Color(th.mint)).Bold(true).Render("✓ vibe " + b.role)
+		}
+		out := []string{byline}
+		inner := max(1, width-6)
+		if b.running {
+			pulse := 0.3 + 0.7*m.beat.pulse(m.now)
+			body := stSubagentText().Border(border).
+				BorderForeground(lipgloss.Color(blendHex(th.border, accentHex(b.accent), pulse))).
+				Padding(0, 1)
+			if b.text != "" {
+				lines := wrapText(sanitize(b.text), inner)
+				for i, l := range lines {
+					if i == len(lines)-1 {
+						l += " ▌"
+					}
+					out = append(out, body.Render(l))
+				}
+			}
+			if b.toolLine != "" {
+				out = append(out, body.Render(stDim().Italic(true).Render(sanitize(b.toolLine))))
+			}
+			if b.text == "" && b.toolLine == "" {
+				out = append(out, body.Render(stDim().Italic(true).Render("working it…")))
+			}
+		} else {
+			if b.failed && b.errorText != "" {
+				out = append(out, wrapText(stErr().Render(sanitize(b.errorText)), max(1, width-2))...)
+			}
+			if b.text != "" {
+				body := stSubagentText().Border(border).
+					BorderForeground(lipgloss.Color(accentHex(b.accent))).
+					Padding(0, 1)
+				for _, l := range renderMarkdownLines(b.text, inner) {
+					out = append(out, body.Render(l))
+				}
+			}
+		}
 		return append(out, "")
 	}
 	return nil

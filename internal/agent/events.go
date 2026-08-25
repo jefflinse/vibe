@@ -13,6 +13,13 @@ const (
 	EvError
 	EvUsage
 	EvTodos
+	// Subagent lifecycle: Spawn creates the block, Text streams into
+	// it, Tool reports worker tool activity, Done/Error finish it.
+	EvSubagentSpawn
+	EvSubagentText
+	EvSubagentTool
+	EvSubagentDone
+	EvSubagentError
 )
 
 // TodoStatus values for TodoItem.
@@ -43,4 +50,7 @@ type Event struct {
 	In       int // EvUsage: prompt tokens of the last request (≈ context consumed)
 	Out      int // EvUsage: completion tokens
 	Todos    []TodoItem
+	SubID    string // subagent events: which worker ("s1", "s2", …)
+	Role     string // subagent events: display role
+	Running  bool   // EvSubagentTool: started (true) or finished (false)
 }

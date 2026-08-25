@@ -100,7 +100,31 @@ func tools() []tool {
 			},
 			fn: updateTodosTool,
 		},
+		{
+			def: provider.ToolDef{
+				Name: "spawn_subagent",
+				Description: "spawn a subagent that works on one task in parallel with you, using its own tools (read/write/edit/list/shell). " +
+					"good roles: backend, frontend, docs — or make one up. give it everything it needs: files, context, and what done looks like. " +
+					"its full report arrives in your context automatically after the step — keep working or wrap up, don't wait around.",
+				Schema: json.RawMessage(`{"type":"object","properties":{"role":{"type":"string","description":"the worker's specialty — e.g. backend, frontend, docs"},"task":{"type":"string","description":"what to do — be specific, include file paths and context"}},"required":["role","task"]}`),
+			},
+			fn: spawnSubagentTool,
+		},
 	}
+}
+
+// subagentToolDefs is the worker toolbox: everything the main agent
+// has except the plan dock and spawning — no recursive workers.
+func subagentToolDefs() []provider.ToolDef {
+	ts := tools()
+	defs := make([]provider.ToolDef, 0, len(ts))
+	for _, t := range ts {
+		if t.def.Name == "spawn_subagent" || t.def.Name == "update_todos" {
+			continue
+		}
+		defs = append(defs, t.def)
+	}
+	return defs
 }
 
 const maxTodoItems = 20
@@ -481,4 +505,10 @@ func truncateFor(s string, n int) string {
 		return s
 	}
 	return s[:n-1] + "…"
+}
+
+// spawnSubagentTool is an unreachable guard: the turn loop intercepts
+// spawn_subagent before dispatch because spawning needs the Agent.
+func spawnSubagentTool(_ context.Context, _ json.RawMessage) (string, []string, error) {
+	return "", nil, fmt.Errorf("spawn_subagent is handled internally by the agent loop")
 }

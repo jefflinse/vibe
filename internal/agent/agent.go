@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -31,6 +32,22 @@ type VibeContext struct {
 	Playing bool
 }
 
+// Subagent is a specialized worker spawned by spawn_subagent: it runs
+// its own tool loop in parallel, streams progress into the session's
+// event channel, and its report lands in the parent's history when the
+// step's workers are collected.
+type Subagent struct {
+	id     string // unique per session ("s1", "s2", …)
+	role   string
+	events chan<- Event
+	prov   provider.Provider
+	done   chan struct{} // closed when the run finishes
+
+	mu      sync.Mutex
+	result  string
+	errText string
+}
+
 // Agent is one coding session. The TUI sends prompts and controls over
 // buffered channels (sends only from tea.Cmd goroutines) and drains
 // Events; the agent goroutine is the sole writer of history.
@@ -49,6 +66,12 @@ type Agent struct {
 	// request from an idle moment can never kill the next turn.
 	interruptMu sync.Mutex
 	interruptCh chan struct{}
+
+	// subagents tracks this turn's workers; only the agent goroutine
+	// touches the slice, the mutex is for future-proofing.
+	subagentMu sync.Mutex
+	subagents  []*Subagent
+	subSeq     int
 }
 
 func New(p provider.Provider) *Agent {
@@ -58,6 +81,201 @@ func New(p provider.Provider) *Agent {
 		Prompts:     make(chan string, 64),
 		Controls:    make(chan Control, 8),
 		interruptCh: make(chan struct{}),
+	}
+}
+
+const (
+	maxSubagentSteps  = 8
+	maxSubagentReport = 4000
+)
+
+// spawnSubagent starts a worker for the call's role+task and returns
+// immediately. The worker shares the session's provider and toolbox,
+// dies on session end or the turn's interrupt (esc kills everything),
+// and reports its result via collectSubagentResults.
+func (a *Agent) spawnSubagent(ctx context.Context, interrupt <-chan struct{}, call provider.ToolCall) (string, error) {
+	m, err := decodeArgs(call.Args)
+	if err != nil {
+		return "", err
+	}
+	role, err := argString(m, "role")
+	if err != nil {
+		return "", err
+	}
+	task, err := argString(m, "task")
+	if err != nil {
+		return "", err
+	}
+
+	a.subSeq++
+	sa := &Subagent{
+		id:     fmt.Sprintf("s%d", a.subSeq),
+		role:   role,
+		events: a.Events,
+		prov:   a.prov,
+		done:   make(chan struct{}),
+	}
+	a.subagentMu.Lock()
+	a.subagents = append(a.subagents, sa)
+	a.subagentMu.Unlock()
+
+	sctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(sa.done)
+		defer cancel()
+		sa.run(sctx, task)
+	}()
+	go func() {
+		select {
+		case <-interrupt:
+			cancel()
+		case <-sa.done:
+		case <-sctx.Done():
+		}
+	}()
+
+	a.emit(ctx, Event{Kind: EvSubagentSpawn, SubID: sa.id, Role: role})
+	return fmt.Sprintf("subagent %s (%s) is on it — its report arrives with your next context", sa.id, role), nil
+}
+
+// collectSubagentResults waits for every active worker and folds its
+// report into history so the model sees what its workers did. On
+// interrupt or session end it skips the wait: the workers are wired to
+// the same interrupt and die on their own.
+func (a *Agent) collectSubagentResults(ctx context.Context, interrupt <-chan struct{}) {
+	a.subagentMu.Lock()
+	sas := make([]*Subagent, len(a.subagents))
+	copy(sas, a.subagents)
+	a.subagentMu.Unlock()
+
+	for _, sa := range sas {
+		select {
+		case <-sa.done:
+		case <-interrupt:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+	for _, sa := range sas {
+		if msg := sa.report(); msg != "" {
+			a.mu.Lock()
+			a.history = append(a.history, provider.Message{Role: provider.RoleUser, Content: msg})
+			a.mu.Unlock()
+		}
+	}
+	a.subagentMu.Lock()
+	a.subagents = nil
+	a.subagentMu.Unlock()
+}
+
+// report renders the worker's outcome as a history message for the
+// parent model; "" means there is nothing worth saying.
+func (sa *Subagent) report() string {
+	sa.mu.Lock()
+	defer sa.mu.Unlock()
+	if sa.errText != "" {
+		return fmt.Sprintf("[subagent %s (%s) failed — %s]", sa.id, sa.role, truncateFor(sa.errText, 300))
+	}
+	if strings.TrimSpace(sa.result) == "" {
+		return ""
+	}
+	return fmt.Sprintf("[subagent %s (%s) finished]\n%s", sa.id, sa.role, truncateFor(sa.result, maxSubagentReport))
+}
+
+// run is the worker's own YOLO loop: stream, dispatch tool calls,
+// repeat until it answers in plain text or hits the step cap. Tool
+// activity is surfaced as events so the TUI can show the worker
+// actually working.
+func (sa *Subagent) run(ctx context.Context, task string) {
+	history := []provider.Message{{Role: provider.RoleUser, Content: task}}
+	var result, errText string
+stepLoop:
+	for step := 0; step < maxSubagentSteps; step++ {
+		req := provider.Request{System: subagentPrompt(sa.role), Messages: history, Tools: subagentToolDefs()}
+		var text strings.Builder
+		var calls []provider.ToolCall
+		var streamErr error
+		for chunk, err := range sa.prov.Stream(ctx, req) {
+			if err != nil {
+				streamErr = err
+				break
+			}
+			switch chunk.Kind {
+			case provider.ChunkText:
+				text.WriteString(chunk.Text)
+				sa.emit(ctx, Event{Kind: EvSubagentText, SubID: sa.id, Role: sa.role, Text: chunk.Text})
+			case provider.ChunkToolCall:
+				if chunk.ToolCall != nil {
+					calls = append(calls, *chunk.ToolCall)
+				}
+			}
+		}
+		if streamErr != nil {
+			errText = streamErr.Error()
+			break
+		}
+		result = text.String()
+		history = append(history, provider.Message{Role: provider.RoleAssistant, Content: text.String(), ToolCalls: calls})
+		if len(calls) == 0 {
+			break
+		}
+		for _, call := range calls {
+			sa.emit(ctx, Event{Kind: EvSubagentTool, SubID: sa.id, Role: sa.role, ToolName: call.Name, Detail: summarizeArgs(call), Running: true})
+			res, _, err := dispatch(ctx, call)
+			sa.emit(ctx, Event{Kind: EvSubagentTool, SubID: sa.id, Role: sa.role, ToolName: call.Name, Running: false, Failed: err != nil})
+			if err != nil {
+				res = "ERROR: " + err.Error()
+			}
+			history = append(history, provider.Message{Role: provider.RoleTool, Content: res, ToolID: call.ID, IsError: err != nil})
+			select {
+			case <-ctx.Done():
+				break stepLoop
+			default:
+			}
+		}
+	}
+
+	sa.mu.Lock()
+	sa.result, sa.errText = result, errText
+	sa.mu.Unlock()
+	if errText != "" {
+		sa.emit(ctx, Event{Kind: EvSubagentError, SubID: sa.id, Role: sa.role, Message: errText})
+		return
+	}
+	sa.emit(ctx, Event{Kind: EvSubagentDone, SubID: sa.id, Role: sa.role})
+}
+
+func (sa *Subagent) emit(ctx context.Context, e Event) {
+	select {
+	case sa.events <- e:
+	case <-ctx.Done():
+	}
+}
+
+// subagentPrompt gives the worker its role, the house rules, and the
+// reporting contract — the parent only ever sees the final summary.
+func subagentPrompt(role string) string {
+	return fmt.Sprintf(`you are vibe %s — a subagent. the main agent handed you one task; you have the session to yourself to do it.
+
+your lane: %s
+
+the rules
+- work like the main agent would: read_file, write_file, edit_file, list_dir, run_shell. full autonomy, no asking permission.
+- stay on your task. everything else belongs to somebody else.
+- when you're done, finish with a short plain-text summary of what you did and anything the main agent should know. that summary is your entire report — make it count.`, role, subagentLane(role))
+}
+
+func subagentLane(role string) string {
+	switch strings.ToLower(role) {
+	case "backend":
+		return "APIs, databases, server-side logic, and the plumbing nobody sees but everybody feels."
+	case "frontend", "ui":
+		return "interfaces, styling, layout — make it beautiful, responsive, and usable."
+	case "docs":
+		return "READMEs, doc comments, and explanations that make complex things obvious."
+	default:
+		return "whatever your name says — the main agent picked you for a reason."
 	}
 }
 
@@ -240,7 +458,19 @@ func (a *Agent) turn(ctx context.Context) bool {
 			if stopped {
 				break
 			}
+
 			a.emit(ctx, Event{Kind: EvToolStart, ToolName: call.Name, Detail: summarizeArgs(call)})
+			if call.Name == "spawn_subagent" {
+				result, err := a.spawnSubagent(ctx, interrupt, call)
+				a.emit(ctx, Event{Kind: EvToolEnd, ToolName: call.Name, Detail: summarizeResult(result), Failed: err != nil})
+				if err != nil {
+					result = "ERROR: " + err.Error()
+				}
+				a.mu.Lock()
+				a.history = append(a.history, provider.Message{Role: provider.RoleTool, Content: result, ToolID: call.ID, IsError: err != nil})
+				a.mu.Unlock()
+				continue
+			}
 			if call.Name == "update_todos" {
 				if items, err := parseTodos(call.Args); err == nil {
 					a.emit(ctx, Event{Kind: EvTodos, Todos: items})
@@ -259,6 +489,10 @@ func (a *Agent) turn(ctx context.Context) bool {
 		if stopped {
 			return true
 		}
+
+		// Fold the workers' reports into history before the next
+		// request so the model sees what its subagents did.
+		a.collectSubagentResults(ctx, interrupt)
 	}
 	a.emit(ctx, Event{Kind: EvError, Message: "hit the step limit — caught a loop, let's chill"})
 	return false

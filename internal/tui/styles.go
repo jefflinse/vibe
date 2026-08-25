@@ -100,6 +100,10 @@ func stDel() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.diffDel))
 }
 
+func stSubagentText() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(th.purple))
+}
+
 func stUserBlock() lipgloss.Style {
 	return lipgloss.NewStyle().
 		Background(lipgloss.Color(th.userBg)).

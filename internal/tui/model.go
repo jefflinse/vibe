@@ -418,6 +418,10 @@ func (m *model) applyAgentEvent(e agent.Event) {
 				b.running = false
 				b.result = "interrupted — never finished"
 			}
+			if b.kind == blkSubagent && b.running {
+				b.running, b.toolLine = false, ""
+				b.result = "interrupted — never finished"
+			}
 		}
 		m.blocks = append(m.blocks, &block{kind: blkInfo, text: "vibes stopped ✦ session's still good — the queue keeps rolling", accent: m.beat.beat})
 		m.busy = false
@@ -427,8 +431,58 @@ func (m *model) applyAgentEvent(e agent.Event) {
 		m.busy = false
 		m.lastErrAt = time.Now()
 		m.toast(e.Message, th.err)
+	case agent.EvSubagentSpawn:
+		m.finalizeAgentBlock()
+		m.blocks = append(m.blocks, &block{
+			kind: blkSubagent, subID: e.SubID, role: e.Role,
+			running: true, accent: m.beat.beat,
+		})
+	case agent.EvSubagentText:
+		m.subBlock(e).text += e.Text
+	case agent.EvSubagentTool:
+		b := m.subBlock(e)
+		if e.Running {
+			b.toolLine = "· " + e.ToolName
+			if e.Detail != "" {
+				b.toolLine += " " + e.Detail
+			}
+		} else {
+			b.toolLine = ""
+		}
+	case agent.EvSubagentDone:
+		if b := m.findSub(e.SubID); b != nil {
+			b.running, b.toolLine = false, ""
+		}
+	case agent.EvSubagentError:
+		if b := m.findSub(e.SubID); b != nil {
+			b.running, b.toolLine, b.failed = false, "", true
+			b.errorText = e.Message
+		}
 	}
 	m.clampScroll()
+}
+
+// subBlock finds the running block for a subagent event, creating one
+// defensively if the spawn event was missed.
+func (m *model) subBlock(e agent.Event) *block {
+	if b := m.findSub(e.SubID); b != nil && b.running {
+		return b
+	}
+	b := &block{
+		kind: blkSubagent, subID: e.SubID, role: e.Role,
+		running: true, accent: m.beat.beat,
+	}
+	m.blocks = append(m.blocks, b)
+	return b
+}
+
+func (m *model) findSub(subID string) *block {
+	for i := len(m.blocks) - 1; i >= 0; i-- {
+		if b := m.blocks[i]; b.kind == blkSubagent && b.subID == subID {
+			return b
+		}
+	}
+	return nil
 }
 
 func (m *model) finalizeAgentBlock() {
