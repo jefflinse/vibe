@@ -5,15 +5,19 @@ package music
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // State is the current now-playing snapshot. The zero value means
-// "nothing playing" — the TUI falls back to ambient mode.
+// "nothing playing" — the TUI falls back to ambient mode. Artwork is
+// fetched once per track change (not every poll) for the chameleon.
 type State struct {
 	App     string
 	Track   string
@@ -21,6 +25,7 @@ type State struct {
 	Genre   string
 	BPM     int
 	Playing bool
+	Artwork []byte
 }
 
 const musicScript = `if application "Music" is not running then return ""
@@ -48,8 +53,15 @@ tell application "Spotify"
 	return n & "|" & a & "|0"
 end tell`
 
-// Poll probes both players every couple of seconds and sends a State on
-// updates whenever the snapshot changes. Sends never block the poller.
+// changed compares the identity fields of two snapshots (Artwork
+// excluded — it's derived, and slices aren't comparable anyway).
+func changed(a, b State) bool {
+	return a.App != b.App || a.Track != b.Track || a.Artist != b.Artist ||
+		a.Genre != b.Genre || a.BPM != b.BPM || a.Playing != b.Playing
+}
+
+// Poll probes both players every couple of seconds and sends a State
+// whenever the snapshot changes. Sends never block the poller.
 func Poll(ctx context.Context, updates chan<- State) {
 	send := func(s State) {
 		select {
@@ -58,6 +70,9 @@ func Poll(ctx context.Context, updates chan<- State) {
 		}
 	}
 	last := probe()
+	if last.Playing {
+		last.Artwork = fetchArtwork(last.App)
+	}
 	send(last)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -66,12 +81,54 @@ func Poll(ctx context.Context, updates chan<- State) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s := probe(); s != last {
+			if s := probe(); changed(last, s) {
+				if s.Playing {
+					s.Artwork = fetchArtwork(s.App)
+				}
 				last = s
 				send(s)
 			}
 		}
 	}
+}
+
+const artworkScriptFmt = `set artData to ""
+tell application "%s"
+	if player state is not playing then return "none"
+	try
+		set artData to raw data of artwork 1 of current track
+	on error
+		return "none"
+	end try
+end tell
+if artData is "" then return "none"
+set fileRef to open for access (POSIX file "%s") with write permission
+set eof of fileRef to 0
+write artData to fileRef
+close access fileRef
+return "ok"`
+
+// fetchArtwork pulls the current track's cover art bytes via a temp
+// file (osascript mangles binary on stdout). Best effort: any failure
+// just means no chameleon update this track.
+func fetchArtwork(app string) []byte {
+	if app != "Music" && app != "Spotify" {
+		return nil
+	}
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("vibe_artwork_%s.dat", app))
+	os.Remove(path)
+	script := fmt.Sprintf(artworkScriptFmt, app, path)
+	actx, acancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer acancel()
+	out, err := exec.CommandContext(actx, "osascript", "-e", script).Output()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
 func probe() State {

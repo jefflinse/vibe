@@ -66,6 +66,10 @@ type model struct {
 	now       time.Time
 	dropUntil time.Time
 	batt      battery
+	lastErrAt time.Time
+
+	autoTheme      bool   // chameleon: theme follows album art
+	chameleonTrack string // track the current auto theme came from
 
 	toasts []toast
 }
@@ -193,6 +197,13 @@ func (m *model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// submitCommand routes a command string through the composer path
+// (tests and programmatic use).
+func (m *model) submitCommand(text string) {
+	m.composer.SetValue(text)
+	m.submit()
+}
+
 // submit routes the composer's contents: /clear resets the session,
 // anything else becomes a user block and a prompt to the agent (sent
 // from inside the returned tea.Cmd, never from Update).
@@ -222,6 +233,11 @@ func (m *model) submit() tea.Cmd {
 	if cmd, handled := m.themeCommand(text); handled {
 		return cmd
 	}
+	if text == "/party" {
+		m.dropUntil = time.Now().Add(dropDuration)
+		m.toast("🔥 MANUAL DROP — no music needed", th.orange)
+		return nil
+	}
 	m.blocks = append(m.blocks, &block{kind: blkUser, text: text, accent: m.beat.beat})
 	if m.busy {
 		m.toast("queued ✦ it'll catch the next wave", th.mint)
@@ -232,21 +248,37 @@ func (m *model) submit() tea.Cmd {
 	}
 }
 
-// themeCommand handles "/theme" and "/theme <name>".
+// themeCommand handles "/theme", "/theme <name>", and "/theme auto"
+// (the chameleon — theme follows the album art).
 func (m *model) themeCommand(text string) (tea.Cmd, bool) {
 	fields := strings.Fields(text)
 	if len(fields) == 0 || fields[0] != "/theme" {
 		return nil, false
 	}
 	if len(fields) == 1 {
-		m.toast("themes: "+strings.Join(themeOrder, " · "), th.cyan)
+		m.toast("themes: "+strings.Join(themeOrder, " · ")+" · auto", th.cyan)
 		return nil, true
 	}
 	name := strings.ToLower(fields[1])
-	if !setTheme(name) {
-		m.toast("no theme called "+name+" (themes: "+strings.Join(themeOrder, " · ")+")", th.err)
+	if name == "auto" {
+		m.autoTheme = !m.autoTheme
+		if m.autoTheme {
+			if t, ok := themeFromArtwork(m.music.Artwork); ok {
+				setThemeDirect(t)
+				m.chameleonTrack = m.music.Track
+				m.clearBlockCaches()
+			}
+			m.toast("chameleon ON ✦ the TUI becomes the album", th.pink)
+		} else {
+			m.toast("chameleon off — back to manual themes", th.muted)
+		}
 		return nil, true
 	}
+	if !setTheme(name) {
+		m.toast("no theme called "+name+" (themes: "+strings.Join(themeOrder, " · ")+" · auto)", th.err)
+		return nil, true
+	}
+	m.autoTheme = false // a manual pick takes the wheel
 	m.clearBlockCaches()
 	m.toast("theme: "+name+" ✦", th.pink)
 	return nil, true
@@ -306,6 +338,7 @@ func (m *model) applyAgentEvent(e agent.Event) {
 		m.finalizeAgentBlock()
 		m.blocks = append(m.blocks, &block{kind: blkError, text: e.Message, accent: m.beat.beat})
 		m.busy = false
+		m.lastErrAt = time.Now()
 		m.toast(e.Message, th.err)
 	}
 	m.clampScroll()
@@ -337,6 +370,15 @@ func (m *model) applyMusic(s music.State) {
 		m.toast(msg, th.orange)
 	} else if s.Playing && s.Track != "" && (s.Track != prev.Track || s.App != prev.App) {
 		m.toast("now playing — "+s.Track, th.pink)
+	}
+	// chameleon: re-theme from the album art once per track
+	if m.autoTheme && len(s.Artwork) > 0 && s.Track != m.chameleonTrack {
+		if t, ok := themeFromArtwork(s.Artwork); ok {
+			setThemeDirect(t)
+			m.chameleonTrack = s.Track
+			m.clearBlockCaches()
+			m.toast("🎨 chameleon — dressed like the album", t.pink)
+		}
 	}
 }
 

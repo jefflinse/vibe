@@ -187,7 +187,7 @@ func (m *model) statusView(w int) string {
 		hintParts = append([]string{"esc interrupt"}, hintParts...)
 	}
 	hints := stDim().Render(strings.Join(hintParts, " · "))
-	right := stDim().Render("ctrl+c exit")
+	right := m.mascot() + "  " + stDim().Render("ctrl+c exit")
 	if line := joinSpaced(w, []string{state, hints}, right); line != "" {
 		return line
 	}

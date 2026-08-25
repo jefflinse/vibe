@@ -75,6 +75,9 @@ func setTheme(name string) bool {
 	return false
 }
 
+// setThemeDirect installs a generated theme (the chameleon).
+func setThemeDirect(t theme) { th = t }
+
 // Style constructors read the live theme, so a /theme switch
 // re-colors everything on the next render.
 
