@@ -45,7 +45,9 @@ func (m *model) View() tea.View {
 
 	content := strings.Join(rows, "\n")
 	if m.width > w {
-		content = lipgloss.PlaceHorizontal(m.width, lipgloss.Center, content)
+		// Left-aligned: diffs and markdown need a stable left edge to
+		// read against. The 80s hellscape is retired.
+		content = lipgloss.PlaceHorizontal(m.width, lipgloss.Left, content)
 	}
 	return tea.View{
 		Content:     content,
